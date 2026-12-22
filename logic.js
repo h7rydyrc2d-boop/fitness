@@ -257,6 +257,13 @@ export function cleanBackup(b, today) {
       }) };
   });
   const st = b.settings || {};
+  // Ältere Sicherungen haben noch kein Körpergewicht.
+  const bw = new Map();
+  for (const x of Array.isArray(b.bodyweights) ? b.bodyweights : []) {
+    const v = num(x && x.kg, 20, 400, null);
+    if (x && isDate(x.date) && v !== null) bw.set(x.date, v);
+  }
   return { plan, schedule, sessions, startDate: isDate(b.startDate) ? b.startDate : today,
+    bodyweights: [...bw].map(([date, kg]) => ({ date, kg })).sort((a, c) => a.date.localeCompare(c.date)),
     settings: { rest: num(st.rest, 10, 600, 90), timer: st.timer !== false, sound: st.sound !== false } };
 }

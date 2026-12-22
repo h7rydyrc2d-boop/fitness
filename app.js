@@ -26,6 +26,16 @@ const planEx = id => meta.plan.flatMap(d => d.exercises).find(x => x.id === id);
 const title = s => planDay(s.dayId)?.name || s.dayName;
 const rule = () => meta.schedule[meta.schedule.length - 1];
 
+// ---------- Körpergewicht ----------
+const bwOn = date => meta.bodyweights.find(b => b.date === date);
+const bwLast = () => meta.bodyweights[meta.bodyweights.length - 1];
+// Eingabe fürs heutige Körpergewicht. "where" unterscheidet die Stellen in der App.
+function bwForm(where, label = 'Körpergewicht heute') {
+  const now = bwOn(today()), last = bwLast();
+  return `<div class="row bottom"><label class="field grow">${label} (kg)<input id="bw-${where}" inputmode="decimal" value="${now ? kg(now.kg) : ''}" placeholder="${last ? `zuletzt ${kg(last.kg)}` : 'z.B. 78.5'}"></label>
+    <button class="btn slim" data-act="saveBw" data-w="${where}">${now ? 'Ändern' : 'Speichern'}</button></div>`;
+}
+
 // ---------- Kleine Helfer ----------
 let toastTimer;
 function toast(text) {
@@ -84,6 +94,7 @@ function homeView() {
     return `<div><b>${dayName(s.date).slice(0, 2)} · ${esc(planDay(s.dayId).name)}</b><span class="${cls}">${label}</span></div>`; }).join('')}</div>
   ${active ? `<section class="card"><h2>${esc(active.dayName)}</h2><p class="muted">Begonnen am ${long(active.date)}. ${setCountText(L.sessionStats(active).sets)} gespeichert.</p>
     <button class="btn main" data-act="resume">Weiter trainieren</button><button class="btn" data-act="endWorkout">Training beenden</button></section>` : ''}
+  ${(active || isToday) && !bwOn(t) ? `<section class="card">${bwForm('home')}<p class="small muted">Vor dem Training wägen, oder nach dem Training eintragen.</p></section>` : ''}
   ${!active ? old.map(s => `<section class="card"><h3>${esc(planDay(s.dayId).name)} von ${dayName(s.date)} ${s.st === 'missed' ? 'nachholen?' : 'ist noch offen'}</h3>
     <div class="row"><button class="btn slim grow" data-act="start" data-day="${s.dayId}" data-slot="${s.date}">Jetzt nachholen</button>
     ${s.st === 'open' ? `<button class="btn slim grow" data-act="miss" data-day="${s.dayId}" data-slot="${s.date}">Verschlafen</button>` : ''}
@@ -218,6 +229,7 @@ function summaryView() {
   <section class="card"><div class="tiles"><div><b>${st.minutes ?? '–'}</b>Minuten</div><div><b>${big(st.volume)}</b>kg Volumen</div><div><b>${st.hit}/${st.sets}</b>Sätze im Ziel</div></div>
     ${st.bodyReps ? `<p>${st.bodyReps} Wiederholungen mit Körpergewicht</p>` : ''}
     <p class="${prev && diff > 0 ? 'good' : 'muted'}">${prev ? `${diff > 0 ? '↑ ' : diff < 0 ? '↓ ' : ''}${diff === 0 ? 'Gleich viel Volumen wie' : `${big(Math.abs(diff))} kg ${diff > 0 ? 'mehr' : 'weniger'} Volumen als`} am ${short(prev.date)}` : 'Das ist dein erstes Training dieser Art. Ab dem nächsten Mal siehst du hier den Vergleich.'}</p></section>
+  ${s.date === today() ? `<section class="card">${bwOn(s.date) ? `<p>✓ Körpergewicht heute: <b>${kg(bwOn(s.date).kg)} kg</b></p>` : bwForm('summary')}</section>` : ''}
   ${moved.length ? `<section class="card"><h3>Gewicht fürs nächste Mal übernehmen?</h3>${moved.map(e => `<div class="row"><div class="grow">${esc(e.name)}<div class="small muted">Plan ${kg(planEx(e.exId).weight)} kg · heute ${kg(L.topWeight(e))} kg</div></div><button class="btn slim" data-act="adopt" data-ex="${esc(e.exId)}" data-w="${L.topWeight(e)}">${kg(L.topWeight(e))} kg</button></div>`).join('')}</section>` : ''}
   <section class="card"><h3>Übungen</h3><div class="list">${s.entries.map(e => {
     const old = L.lastEntry(sessions, e.exId, s), n = L.doneSets(e).length;
@@ -276,7 +288,17 @@ function rangeStart() {
   const t = today();
   return ui.range === '4w' ? L.addDays(t, -27) : ui.range === '3m' ? L.addDays(t, -90) : L.firstDay(meta.startDate, sessions);
 }
-let chartData = null;
+const charts = {};
+function bodyReport() {
+  const all = meta.bodyweights, pts = all.filter(b => b.date >= rangeStart()).map(b => ({ date: b.date, v: b.kg }));
+  charts.bw = pts.length ? { pts, unit: 'kg' } : null;
+  const d = pts.length > 1 ? Math.round((pts[pts.length - 1].v - pts[0].v) * 10) / 10 : null;
+  return `<section class="card"><h2>Körpergewicht</h2>
+    ${pts.length ? `<p class="muted">${d === null ? 'Ab dem zweiten Eintrag siehst du hier die Entwicklung.' : d === 0 ? `Gleich wie am ${short(pts[0].date)}` : `${d > 0 ? '+' : '−'}${kg(Math.abs(d))} kg seit ${short(pts[0].date)}`}</p>
+      <p class="small muted" id="bw-readout">${readout(pts[pts.length - 1], 'kg')}</p>${chart(pts, 'Körpergewicht', 'bw')}` : `<p class="muted">${all.length ? 'In diesem Zeitraum gibt es keine Einträge.' : 'Noch keine Einträge. Du wirst vor und nach jedem Training gefragt.'}</p>`}
+    ${bwForm('report')}
+    ${all.length ? `<details><summary>Alle Einträge</summary><table><tr><th>Datum</th><th>kg</th><th></th></tr>${[...all].reverse().map(b => `<tr><td>${short(b.date)}${b.date.slice(0, 4)}</td><td>${kg(b.kg)}</td><td><button class="btn slim" data-act="delBw" data-d="${b.date}" aria-label="Eintrag vom ${short(b.date)} löschen">✕</button></td></tr>`).join('')}</table></details>` : ''}</section>`;
+}
 function reportView() {
   const t = today(), start = L.firstDay(meta.startDate, sessions);
   const from = [rangeStart(), start].sort().pop();
@@ -291,6 +313,7 @@ function reportView() {
   <section class="card"><h2>Regelmässigkeit</h2>${r.planned ? `<div><div class="hero">${r.rate} %</div><p class="muted">${r.done + r.madeup} von ${r.planned} geplanten Trainings gemacht</p></div>
     <div class="tiles"><div><b>${r.done}</b>am geplanten Tag</div><div><b>${r.madeup}</b>nachgeholt</div><div><b>${r.missed}</b>verschlafen</div>${r.open ? `<div><b>${r.open}</b>offen</div>` : ''}<div><b>${streak}</b>volle ${streak === 1 ? 'Woche' : 'Wochen'} in Folge</div></div>` : '<p class="muted">Noch keine Trainings in diesem Zeitraum.</p>'}</section>
   ${ui.ex ? exerciseReport(seg) : ''}
+  ${bodyReport()}
   <section class="card"><h2>Woche für Woche</h2>${weeks.length ? `<div class="list">${weeks.map(w => `<div class="item"><div class="grow">Woche vom ${short(w.week)}<div class="small muted">${w.compared ? `${w.kept} von ${w.compared} Übungen gesteigert oder gehalten` : 'Noch kein Vergleich möglich'}</div></div><div class="end ${w.up ? 'good' : ''}">${w.up ? `↑ ${w.up}` : ''}</div></div>`).join('')}</div>` : '<p class="muted">Nach deinem ersten Training steht hier, wie die Woche lief.</p>'}</section>`;
 
   function exerciseReport(seg) {
@@ -299,13 +322,13 @@ function reportView() {
     if (!keys.includes(ui.metric)) ui.metric = keys[0];
     const [label, unit, f] = METRICS[ui.metric];
     const pts = h.points.filter(p => p.date >= rangeStart()).map(p => ({ date: p.date, v: Math.round(f(p.entry) * 10) / 10 }));
-    chartData = pts.length ? { pts, unit } : null;
+    charts.ex = pts.length ? { pts, unit } : null;
     const d = pts.length > 1 ? Math.round((pts[pts.length - 1].v - pts[0].v) * 10) / 10 : null;
     const best = k => h.points.reduce((m, p) => (METRICS[k][2](p.entry) > m.v ? { v: METRICS[k][2](p.entry), date: p.date } : m), { v: 0, date: null });
     return `<section class="card"><h2>Fortschritt pro Übung</h2><label class="field">Übung<select data-in="ex">${names.map(n => `<option ${n === ui.ex ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></label>
     ${pts.length ? `${seg(keys.map(k => [k, METRICS[k][0]]), ui.metric, 'metric')}
       <p class="${d > 0 ? 'good' : 'muted'}">${d === null ? 'Ab dem zweiten Training siehst du hier die Entwicklung.' : d === 0 ? `Gleich geblieben seit ${short(pts[0].date)}` : `${d > 0 ? '↑ +' : '↓ −'}${kg(Math.abs(d))} ${unit} seit ${short(pts[0].date)}`}</p>
-      <p class="small muted" id="readout">${readout(pts[pts.length - 1], unit)}</p>${chart(pts, `${label} ${ui.ex}`)}
+      <p class="small muted" id="ex-readout">${readout(pts[pts.length - 1], unit)}</p>${chart(pts, `${label} ${ui.ex}`, 'ex')}
       ${ui.metric === 'rm' ? '<p class="small muted">Geschätztes Gewicht, das du einmal schaffen würdest.</p>' : ''}
       <details><summary>Werte als Tabelle</summary><table><tr><th>Datum</th><th>${label} (${unit})</th></tr>${[...pts].reverse().map(p => `<tr><td>${short(p.date)}${p.date.slice(0, 4)}</td><td>${kg(p.v)}</td></tr>`).join('')}</table></details>` : `<p class="muted">${h.points.length ? 'In diesem Zeitraum gibt es keine Werte.' : 'Diese Übung hast du noch nicht erfasst.'}</p>`}
     ${h.points.length ? `<h3>Bestleistungen</h3><table>${keys.map(k => { const b = best(k); return b.date ? `<tr><td>${METRICS[k][0]}</td><td>${kg(Math.round(b.v * 10) / 10)} ${METRICS[k][1]}</td><td class="muted">${short(b.date)}${b.date.slice(2, 4)}</td></tr>` : ''; }).join('')}</table>` : ''}</section>`;
@@ -314,10 +337,10 @@ function reportView() {
 const readout = (p, unit) => `${long(p.date)}: ${kg(p.v)} ${unit}`;
 
 const CH = { w: 340, h: 200, l: 40, r: 44, t: 16, b: 26 };
-function chart(pts, label) {
+function chart(pts, label, k) {
   const vals = pts.map(p => p.v);
   let lo = Math.min(...vals), hi = Math.max(...vals);
-  if (hi - lo < Math.max(2, hi * .05)) { const m = Math.max(1, hi * .05); lo = Math.max(0, lo - m); hi += m; }
+  if (hi - lo < 2) { lo = Math.max(0, lo - 1); hi += 1; }
   const raw = (hi - lo) / 3, mag = 10 ** Math.floor(Math.log10(raw));
   const step = [1, 2, 2.5, 5, 10].map(m => m * mag).find(s => s >= raw);
   lo = Math.floor(lo / step) * step; hi = Math.ceil(hi / step) * step;
@@ -327,23 +350,24 @@ function chart(pts, label) {
   pts.forEach(p => { p.x = x(p); p.y = y(p.v); });
   const ticks = []; for (let v = lo; v <= hi + step / 2; v += step) ticks.push(v);
   const end = pts[pts.length - 1];
-  return `<svg class="chart" viewBox="0 0 ${CH.w} ${CH.h}" role="img" aria-label="${esc(label)}">
+  return `<svg class="chart" data-k="${k}" viewBox="0 0 ${CH.w} ${CH.h}" role="img" aria-label="${esc(label)}">
     ${ticks.map(v => `<line x1="${CH.l}" x2="${CH.w - CH.r}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)"/><text x="${CH.l - 7}" y="${y(v) + 4}" text-anchor="end">${v >= 1000 ? big(v) : kg(v)}</text>`).join('')}
     <text x="${span ? CH.l : end.x}" y="${CH.h - 6}" text-anchor="${span ? 'start' : 'middle'}">${short(pts[0].date)}</text>${span ? `<text x="${CH.w - CH.r}" y="${CH.h - 6}" text-anchor="end">${short(end.date)}</text>` : ''}
-    <line id="cross" y1="${CH.t}" y2="${CH.h - CH.b}" x1="${end.x}" x2="${end.x}" stroke="var(--muted)" visibility="hidden"/>
+    <line id="${k}-cross" y1="${CH.t}" y2="${CH.h - CH.b}" x1="${end.x}" x2="${end.x}" stroke="var(--muted)" visibility="hidden"/>
     <polyline points="${pts.map(p => `${p.x},${p.y}`).join(' ')}" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
     ${(pts.length <= 14 ? pts : [end]).map(p => `<circle cx="${p.x}" cy="${p.y}" r="4" fill="var(--accent)" stroke="var(--card)" stroke-width="2"/>`).join('')}
-    <circle id="dot" r="6" cx="${end.x}" cy="${end.y}" fill="var(--accent)" stroke="var(--card)" stroke-width="2"/>
+    <circle id="${k}-dot" r="6" cx="${end.x}" cy="${end.y}" fill="var(--accent)" stroke="var(--card)" stroke-width="2"/>
     <text class="end" x="${end.x + 9}" y="${end.y + 4}">${end.v >= 1000 ? big(end.v) : kg(end.v)}</text></svg>`;
 }
 function probe(ev) {
   const svg = ev.target.closest?.('.chart');
-  if (!svg || !chartData) return;
+  const k = svg?.dataset.k, data = charts[k];
+  if (!data) return;
   const box = svg.getBoundingClientRect(), px = (ev.clientX - box.left) / box.width * CH.w;
-  const p = chartData.pts.reduce((a, b) => (Math.abs(b.x - px) < Math.abs(a.x - px) ? b : a));
-  const c = $('#cross'); c.setAttribute('x1', p.x); c.setAttribute('x2', p.x); c.setAttribute('visibility', 'visible');
-  $('#dot').setAttribute('cx', p.x); $('#dot').setAttribute('cy', p.y);
-  $('#readout').textContent = readout(p, chartData.unit);
+  const p = data.pts.reduce((a, b) => (Math.abs(b.x - px) < Math.abs(a.x - px) ? b : a));
+  const c = $(`#${k}-cross`); c.setAttribute('x1', p.x); c.setAttribute('x2', p.x); c.setAttribute('visibility', 'visible');
+  $(`#${k}-dot`).setAttribute('cx', p.x); $(`#${k}-dot`).setAttribute('cy', p.y);
+  $(`#${k}-readout`).textContent = readout(p, data.unit);
 }
 
 // ---------- Plan ----------
@@ -381,7 +405,7 @@ function moreView() {
 
 async function exportData() {
   const t = today();
-  const data = JSON.stringify({ app: 'fitness-tracker', version: 1, exportedAt: new Date().toISOString(), startDate: meta.startDate, plan: meta.plan, schedule: meta.schedule, settings: meta.settings, sessions }, null, 1);
+  const data = JSON.stringify({ app: 'fitness-tracker', version: 1, exportedAt: new Date().toISOString(), startDate: meta.startDate, plan: meta.plan, schedule: meta.schedule, settings: meta.settings, bodyweights: meta.bodyweights, sessions }, null, 1);
   const file = new File([data], `fitness-sicherung-${t}.json`, { type: 'application/json' });
   let shared = false;
   if (isIOS && navigator.canShare?.({ files: [file] })) {
@@ -555,6 +579,18 @@ const acts = {
     if (list[0]) list[0].ss = false;
     await saveMeta(); go('plan');
   },
+  async saveBw(d) {
+    const el = $(`#bw-${d.w}`), v = parse(el.value);
+    if (v === null || v < 20 || v > 400) { el.focus(); return toast('Bitte dein Gewicht in kg eingeben, z.B. 78.5'); }
+    const t = today(), entry = { date: t, kg: Math.round(v * 10) / 10 };
+    meta.bodyweights = meta.bodyweights.filter(b => b.date !== t).concat(entry).sort((a, b) => a.date.localeCompare(b.date));
+    if (await saveMeta()) { render(); toast(`${kg(entry.kg)} kg eingetragen.`); }
+  },
+  async delBw(d) {
+    if (await sheet('Eintrag löschen?', `Körpergewicht vom ${long(d.d)}`, [['ok', 'Löschen', 'danger']]) !== 'ok') return;
+    meta.bodyweights = meta.bodyweights.filter(b => b.date !== d.d);
+    if (await saveMeta()) render();
+  },
   export: exportData,
   import: () => $('#file').click(),
 };
@@ -634,6 +670,7 @@ async function init() {
     sessions = d.sessions; active = d.active;
     const t = today();
     meta = d.meta || { plan: L.defaultPlan(), schedule: L.defaultSchedule(t), settings: { rest: 90, timer: true, sound: true }, startDate: t, lastBackup: null };
+    meta.bodyweights ||= [];
     if (!d.meta) await db.saveMeta(meta);
   } catch (e) {
     console.error(e);

@@ -1,0 +1,6 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    { "name": "fitness", "runtimeExecutable": "python", "runtimeArgs": ["-m", "http.server", "8124", "--bind", "127.0.0.1", "-d", "fitness"], "port": 8124 }
+  ]
+}
