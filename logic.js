@@ -217,6 +217,42 @@ export function history(sessions, name) {
   return { body, points: all.filter(p => isBody(p.entry) === body) };
 }
 
+// Ist dieser Satz ein Rekord? Verglichen wird mit allen früheren Trainings der Übung
+// und den anderen Sätzen von heute. Ohne frühere Werte gibt es keinen Rekord.
+export function record(sessions, entries, entry, set, reps, weight) {
+  const body = isBody(entry), same = e => e.name === entry.name && isBody(e) === body;
+  const past = trained(sessions).flatMap(s => s.entries.filter(same)).flatMap(doneSets).filter(x => x.reps > 0);
+  if (!past.length || reps <= 0) return null;
+  const all = past.concat(entries.filter(same).flatMap(doneSets).filter(x => x !== set && x.reps > 0));
+  const best = f => Math.max(...all.map(f));
+  if (body) return reps > best(x => x.reps) ? { kind: 'reps', value: reps } : null;
+  if (weight > best(x => x.weight)) return { kind: 'weight', value: weight };
+  const rm = epley(weight, reps);
+  return rm > best(x => epley(x.weight, x.reps)) + 0.01 ? { kind: 'rm', value: rm } : null;
+}
+
+// ---------- Kalender ----------
+export const addMonths = (month, n) => { const d = toDate(month + '-01'); d.setMonth(d.getMonth() + n); return iso(d).slice(0, 7); };
+// Alle Tage eines Monats mit Status: done | madeup | missed | open | planned | null
+export function monthDays(schedule, sessions, month, start, today) {
+  const first = month + '-01', last = addDays(addMonths(month, 1) + '-01', -1);
+  const plan = slots(schedule, first, last).filter(s => s.date >= start);
+  const out = [];
+  for (let d = first; d <= last; d = addDays(d, 1)) {
+    const own = sessions.filter(s => s.date === d), done = own.filter(s => s.status === 'done');
+    let status = null;
+    if (done.length) status = done.every(s => s.plannedDate && s.plannedDate < d) ? 'madeup' : 'done';
+    else {
+      const st = plan.filter(s => s.date === d).map(s => slotStatus(s, sessions, today));
+      if (own.length || st.includes('missed') || st.includes('madeup')) status = 'missed';
+      else if (st.includes('open')) status = 'open';
+      else if (st.includes('upcoming')) status = 'planned';
+    }
+    out.push({ date: d, status, count: own.length });
+  }
+  return out;
+}
+
 // ---------- Import prüfen ----------
 const num = (v, min, max, fallback) => (typeof v === 'number' && isFinite(v) && v >= min && v <= max ? v : fallback);
 const str = (v, n = 80) => (typeof v === 'string' ? v.slice(0, n) : '');
