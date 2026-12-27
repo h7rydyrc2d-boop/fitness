@@ -48,6 +48,7 @@ const ui = { view: 'home', range: '4w', ex: null, metric: 'weight' };
 const planDay = id => meta.plan.find(d => d.id === id);
 const planEx = id => meta.plan.flatMap(d => d.exercises).find(x => x.id === id);
 const title = s => planDay(s.dayId)?.name || s.dayName;
+const weights = () => meta.settings.weights;
 const rule = () => meta.schedule[meta.schedule.length - 1];
 
 // ---------- Körpergewicht ----------
@@ -75,11 +76,11 @@ function showRecord(name, r) {
   clearTimeout(recordTimer); recordTimer = setTimeout(() => el.classList.remove('on'), 4000);
 }
 // Zeigt eine Auswahl von unten. Liefert den Wert der gedrückten Taste oder ''.
-function sheet(head, text, buttons) {
+function sheet(head, text, buttons, no = 'Abbrechen') {
   return new Promise(done => {
     const d = $('#sheet');
     d.innerHTML = `<div class="choices"><h2>${esc(head)}</h2><p>${esc(text)}</p>${buttons.map(([v, label, cls = '']) =>
-      `<button class="btn ${cls}" value="${esc(v)}">${esc(label)}</button>`).join('')}<button class="btn" value="">Abbrechen</button></div>`;
+      `<button class="btn ${cls}" value="${esc(v)}">${esc(label)}</button>`).join('')}<button class="btn" value="">${esc(no)}</button></div>`;
     // Direkt beim Tippen auswerten, nicht erst beim verzögerten close-Ereignis.
     d.onclick = ev => { const b = ev.target.closest('button'); if (b) { d.close(); done(b.value); } };
     d.oncancel = () => done('');
@@ -103,12 +104,46 @@ function go(view, extra = {}) {
 }
 
 // ---------- Startbildschirm ----------
-const targetText = x => `${x.target.join('/')}${x.equip === 'BW' ? '' : ` · ${kg(x.weight)} kg`}`;
+const repsText = x => L.plannedSets(x, weights()).map(p => p.target).join('/');
+const heavyText = x => (x.heavySets ? `${setCountText(x.heavySets)} mit ${kg(L.heavyWeight(x, weights()) ?? x.weight)} kg` : '');
+const targetText = x => `${repsText(x)}${x.equip === 'BW' ? '' : ` · ${kg(x.weight)} kg`}${x.heavySets ? `, ${heavyText(x)}` : ''}`;
+// Ein Ziel für alle Sätze als eine Zahl, sonst pro Satz
+const goal = r => (r.every(v => v === r[0]) ? r[0] : r.join('/'));
+const HINT_TAG = { reps: 'Steigerung möglich', weight: 'Steigerung möglich', heavy: 'Steigerung möglich', back: 'Weniger Gewicht?', own: 'Gewicht übernehmen?', unavailable: 'Gewicht wählen', alternative: 'Alternative' };
+const isUp = s => ['reps', 'weight', 'heavy'].includes(s.kind);
+function hintTag(x) {
+  const s = L.suggestion(x, sessions, weights());
+  return !s ? '' : isUp(s) ? upTag(HINT_TAG[s.kind]) : `<span class="tag">${HINT_TAG[s.kind]}</span>`;
+}
+// Vorschlag im Training: Titel, Erklärung, Knöpfe [Text, Gewicht zur Auswahl], Text zum Ablehnen
+function hintText(x, s) {
+  const start = goal(x.startReps), stay = `Bei ${kg(x.weight)} kg bleiben`;
+  const ok = 'Letztes Mal hast du in allen Pflichtsätzen das Ziel geschafft.';
+  switch (s.kind) {
+    case 'reps': return ['Steigerung möglich', `${ok} ${L.isBody(x) ? 'Versuche eine Wiederholung mehr pro Satz.' : `Bleib bei ${kg(x.weight)} kg und mach mehr Wiederholungen.`}`, [[`Ziel ${goal(s.targetReps)}`]], 'Ignorieren'];
+    case 'weight': return ['Steigerung möglich', `${ok} Weniger Wiederholungen sind mit dem neuen Gewicht normal.`, [[`${kg(s.weight)} kg, Ziel ${start}`]], 'Ignorieren'];
+    case 'heavy': return ['Steigerung möglich', s.all ? `Die schweren Sätze sitzen. Jetzt alle Sätze mit ${kg(s.weight)} kg.`
+      : s.heavySets === 1 ? `Der Sprung auf ${kg(s.weight)} kg ist gross. Mach zuerst nur den ersten Satz damit, Ziel ${x.startReps[0]}. Die übrigen bleiben bei ${kg(x.weight)} kg.`
+      : `Die schweren Sätze sitzen. Mach jetzt ${s.heavySets} Sätze mit ${kg(s.weight)} kg.`,
+      [[s.all ? `Alle Sätze ${kg(s.weight)} kg, Ziel ${start}` : s.heavySets === 1 ? `Erster Satz ${kg(s.weight)} kg` : `${s.heavySets} Sätze ${kg(s.weight)} kg`]], 'Ignorieren'];
+    case 'back': return [`Zurück auf ${kg(s.weight)} kg?`, 'In zwei Trainings nacheinander lag mindestens ein Satz unter der Hälfte des Startziels.', [[`${kg(s.weight)} kg, Ziel ${goal(s.targetReps)}`]], stay];
+    case 'own': return ['Gewicht übernehmen?', `Letztes Mal war dein schwerster Satz ${kg(s.weight)} kg, im Plan stehen ${kg(x.weight)} kg.`, [[`${kg(s.weight)} kg übernehmen`]], stay];
+    case 'unavailable': return [`${kg(x.weight)} kg gibt es nicht`, 'Dieses Gewicht fehlt in deiner Liste unter «Mehr». Welches möchtest du nehmen?', s.options.map(v => [`${kg(v)} kg`, v]), 'So lassen'];
+    default: return ['Zeit für eine Alternative', L.isBody(x) ? 'Du schaffst überall das Maximum. Probiere eine schwerere Variante oder Zusatzgewicht.'
+      : `${s.next === null ? 'Es gibt kein schwereres Gewicht.' : `Der Sprung auf ${kg(s.next)} kg ist zu gross.`} Probiere ${x.equip === 'KB' ? '' : 'eine Kabelvariante, '}langsameres Absenken oder Magnetgewichte.`, [], 'Verstanden'];
+  }
+}
+function hintBox(x, s) {
+  const [head, text, buttons, no] = hintText(x, s), up = isUp(s);
+  return `<div class="hint ${up ? '' : 'plain'}"><div><b class="${up ? 'good ' : ''}withic">${up ? ic('up') : ''}${head}</b><div class="small">${text}</div></div>
+      <div class="row">${buttons.map(([label, v]) => `<button class="btn slim" data-act="acceptHint" data-v="${v ?? ''}">${label}</button>`).join('')}<button class="btn slim muted" data-act="ignoreHint">${no}</button></div></div>`;
+}
+const heavyBox = x => `<div class="row small"><span class="grow muted">Satzweise Steigerung: ${heavyText(x)}</span><button class="btn slim" data-act="stopHeavy" data-ex="${esc(x.id)}">Abbrechen</button></div>`;
 
 function exerciseList(day) {
   const nr = []; L.blocks(day.exercises).forEach((b, i) => b.forEach(k => { nr[k] = i + 1; }));
   return `<div class="list">${day.exercises.map((x, i) => `<div class="item"><span class="nr">${nr[i]}</span><div class="grow">${esc(x.name)}
-    <div class="small muted">${x.target.join('/')} Wdh · ${equipText(x)}</div>${x.ss && i ? '<span class="tag">Superset</span> ' : ''}${L.progression(x, sessions) ? upTag('Steigerung möglich') : ''}</div>
+    <div class="small muted">${repsText(x)} Wdh · ${equipText(x)}${x.heavySets ? ` · ${heavyText(x)}` : ''}</div>${x.ss && i ? '<span class="tag">Superset</span> ' : ''}${hintTag(x)}</div>
     <div class="end">${x.equip === 'BW' ? '' : `<b>${kg(x.weight)}</b> kg`}</div></div>`).join('')}</div>`;
 }
 
@@ -137,10 +172,11 @@ function homeView() {
     return `<div class="day ${d === t ? 'now' : ''} " role="img" aria-label="${dayName(d)}${name ? `, ${esc(name)}` : ''}${label ? `, ${label}` : ''}"><small>${dayName(d).slice(0, 2)}</small><span class="mark ${cls}">${ic(icon) || Number(d.slice(8))}</span><b>${esc(name.split(' ')[0])}</b></div>`; }).join('')}</div>
   ${active ? `<section class="card hero"><div><p class="small muted">Läuft gerade</p><h2>${esc(active.dayName)}</h2><p class="muted">${setCountText(L.sessionStats(active).sets)} gespeichert${active.date === t ? '' : ` · seit ${short(active.date)}`}</p></div>
     <div class="row"><button class="btn main grow" data-act="resume">${ic('play')}Weiter</button><button class="btn slim" data-act="endWorkout">Beenden</button></div></section>` : ''}
-  ${!active && next ? `<section class="card hero"><div><p class="small muted">${isToday ? 'Heute geplant' : `Als Nächstes · ${dayName(next.date)}, ${short(next.date)}`}</p><h2>${esc(day.name)}</h2><p class="muted">${L.blocks(day.exercises).length} Übungen · ${setCountText(day.exercises.reduce((n, x) => n + x.target.length, 0))}</p></div>
+  ${!active && next ? `<section class="card hero"><div><p class="small muted">${isToday ? 'Heute geplant' : `Als Nächstes · ${dayName(next.date)}, ${short(next.date)}`}</p><h2>${esc(day.name)}</h2><p class="muted">${L.blocks(day.exercises).length} Übungen · ${setCountText(day.exercises.reduce((n, x) => n + x.startReps.length, 0))}</p></div>
     ${isToday ? `<button class="btn main" data-act="start" data-day="${next.dayId}" data-slot="${next.date}">${ic('play')}Training starten</button>
     <div class="row"><button class="btn slim grow" data-act="miss" data-day="${next.dayId}" data-slot="${t}">Verschlafen</button><button class="btn slim grow" data-act="choose">Anderes Training</button></div>`
     : `<div class="row"><button class="btn main grow" data-act="start" data-day="${next.dayId}">${ic('play')}Jetzt starten</button><button class="btn slim" data-act="choose">Anderes</button></div>`}</section>` : ''}
+  ${!active && planDay('extra') ? `<button class="btn tonal" data-act="startExtra">${ic('plus')}Spontanes Training</button>` : ''}
   ${(active || isToday) && !bwOn(t) ? `<section class="card">${head('body', 'Körpergewicht')}${bwForm('home', 'Heute')}</section>` : ''}
   ${missedToday && !active ? `<section class="card"><h3>${esc(planDay(missedToday.dayId).name)} von heute</h3><p class="small muted">Als verschlafen eingetragen. Du kannst es heute noch machen oder an einem anderen Tag nachholen.</p>
     <div class="row"><button class="btn slim grow" data-act="start" data-day="${missedToday.dayId}" data-slot="${t}">Doch trainieren</button><button class="btn slim grow" data-act="unmiss" data-day="${missedToday.dayId}" data-slot="${t}">Rückgängig</button></div></section>` : ''}
@@ -159,7 +195,7 @@ async function startWorkout(dayId, slotDate) {
   const day = planDay(dayId), t = today();
   if (!day.exercises.length) return toast('Dieser Tag hat noch keine Übungen.', true);
   const a = { id: L.uid(), dayId, dayName: day.name, status: 'done', date: t, startedAt: Date.now(), endedAt: null,
-    plannedDate: slotDate || L.linkSlot(meta.schedule, sessions, dayId, t), entries: L.newEntries(day), pos: 0, restEnd: null };
+    plannedDate: slotDate || L.linkSlot(meta.schedule, sessions, dayId, t), entries: L.newEntries(day, weights()), pos: 0, restEnd: null };
   if (!await safe(db.saveActive(a))) return;
   active = a;
   setPos(0); go('workout');
@@ -172,8 +208,7 @@ function setPos(p) {
   active.pos = p;
   const { e, s } = L.buildSteps(active.entries)[p];
   const entry = active.entries[e], set = entry.sets[s];
-  const before = entry.sets.slice(0, s).filter(x => x.state === 'done').pop();
-  cur = set.state === 'done' ? { reps: set.reps, weight: set.weight } : { reps: set.target, weight: before ? before.weight : entry.weight };
+  cur = set.state === 'done' ? { reps: set.reps, weight: set.weight } : { reps: set.target, weight: L.presetWeight(entry, s) };
 }
 const clock = ms => { const s = Math.max(0, Math.ceil(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
 
@@ -185,7 +220,7 @@ function workoutView() {
   const last = L.lastEntry(sessions, entry.exId, active);
   const prev = last && last.entry.sets[st.s]?.state === 'done' ? last.entry.sets[st.s] : null;
   const body = L.isBody(entry);
-  const hint = ex && !L.doneSets(entry).length ? L.progression(ex, sessions) : null;
+  const hint = ex && !L.doneSets(entry).length ? L.suggestion(ex, sessions, weights()) : null;
   const optional = st.s >= entry.sets.length - entry.optional;
   return `<div class="workout">
     <div class="row"><button class="icon" data-act="pause" aria-label="Zur Übersicht">${ic('back')}</button>
@@ -193,10 +228,9 @@ function workoutView() {
       <button class="btn slim" data-act="endWorkout">Beenden</button></div>
     <div class="segs">${Array.from({ length: nBlocks }, (_, b) => { const own = steps.filter(x => x.block === b); return `<i style="--p:${own.filter(x => active.entries[x.e].sets[x.s].state).length / own.length * 100}%"></i>`; }).join('')}</div>
     <div><h1>${esc(entry.name)}</h1><p class="muted small">${partners.length > 1 ? `Superset mit ${esc(partners.filter(i => i !== st.e).map(i => active.entries[i].name).join(', '))} · ` : ''}${body ? 'Körpergewicht' : `Startgewicht ${esc(entry.range || '–')}`}${optional ? ' · freiwilliger Satz' : ''}</p></div>
-    ${hint ? `<div class="hint"><div><b class="good withic">${ic('up')}Steigerung möglich</b><div class="small">Letztes Mal hast du in allen Sätzen das Ziel geschafft.</div></div>
-      <div class="row">${hint.steps.map(n => `<button class="btn slim" data-act="raise" data-n="${n}">+${kg(n)} ${hint.body ? 'Wdh pro Satz' : 'kg'}</button>`).join('')}<button class="btn slim muted" data-act="ignore" data-s="${esc(hint.sessionId)}">Ignorieren</button></div></div>` : ''}
+    ${hint ? hintBox(ex, hint) : ''}${ex?.heavySets ? heavyBox(ex) : ''}
     <div class="dots">${entry.sets.map((x, i) => `<span class="${x.state === 'done' ? 'ok' : ''} ${i === st.s ? 'now' : ''}">${x.state === 'done' ? x.reps : x.state === 'skipped' ? '–' : '·'}</span>`).join('')}</div>
-    <div class="push ask"><h2>Wie viele Wiederholungen hast du gemacht?</h2><p class="muted">Ziel ${set.target} · ${prev ? `letztes Mal ${prev.reps}${body ? '' : ` × ${kg(prev.weight)} kg`}` : 'noch kein Vergleich'}</p></div>
+    <div class="push ask"><h2>Wie viele Wiederholungen hast du gemacht?</h2><p class="muted">Ziel ${set.target}${entry.heavySets ? ` × ${kg(L.presetWeight(entry, st.s))} kg` : ''} · ${prev ? `letztes Mal ${prev.reps}${body ? '' : ` × ${kg(prev.weight)} kg`}` : 'noch kein Vergleich'}</p></div>
     <div class="stepper"><button class="step" data-act="reps" data-n="-1" aria-label="Eine Wiederholung weniger">${ic('minus')}</button>
       <input id="reps" data-in="reps" inputmode="numeric" value="${cur.reps}" aria-label="Wiederholungen"><button class="step" data-act="reps" data-n="1" aria-label="Eine Wiederholung mehr">${ic('plus')}</button></div>
     ${body ? '' : `<div class="stepper kg"><button class="step" data-act="kg" data-n="-1" aria-label="Weniger Gewicht">${ic('minus')}</button>
@@ -269,7 +303,7 @@ function summaryView() {
   const s = sessions.find(x => x.id === ui.id), st = L.sessionStats(s), prev = L.previousSession(sessions, s);
   const pst = prev && L.sessionStats(prev);
   const diff = pst ? st.volume - pst.volume : 0;
-  const moved = s.entries.filter(e => { const x = planEx(e.exId); return x && !L.isBody(e) && L.doneSets(e).length && L.topWeight(e) > 0 && L.topWeight(e) !== x.weight; });
+  const moved = s.entries.filter(e => { const x = planEx(e.exId); return x && L.ownWeight(x, e) !== null; });
   return `<header><p class="muted">${long(s.date)}</p><h1>${esc(s.dayName)} geschafft</h1></header>
   <section class="card"><div class="stats">${stat(st.minutes ?? '–', 'Minuten')}${stat(big(st.volume), 'kg Volumen')}${stat(`${st.hit}/${st.sets}`, 'Ziel erreicht')}</div>
     ${st.bodyReps ? `<p>${st.bodyReps} Wiederholungen mit Körpergewicht</p>` : ''}
@@ -279,7 +313,7 @@ function summaryView() {
   <section class="card">${head('plan', 'Übungen')}<div class="list">${s.entries.map(e => {
     const old = L.lastEntry(sessions, e.exId, s), n = L.doneSets(e).length;
     const c = n && old && L.isBody(old.entry) === L.isBody(e) ? L.compareEntries(e, old.entry) : null;
-    return `<div class="item"><div class="grow">${esc(e.name)}<div class="small muted">${setText(e)}</div></div><div class="end ${c === 1 ? 'good' : ''}">${!n ? 'ausgelassen' : c === null ? 'neu' : [`${ic('down')}weniger`, 'gehalten', `${ic('up')}gesteigert`][c + 1]}</div></div>`; }).join('')}</div></section>
+    return `<div class="item"><div class="grow">${esc(e.name)}<div class="small muted">${setText(e)}</div>${old && n && !L.isBody(e) && L.topWeight(e) > L.topWeight(old.entry) && L.doneSets(e).some(s => s.reps < s.target) ? '<div class="small muted">Weniger Wiederholungen sind nach einer Steigerung normal.</div>' : ''}</div><div class="end ${c === 1 ? 'good' : ''}">${!n ? 'ausgelassen' : c === null ? 'neu' : [`${ic('down')}weniger`, 'gehalten', `${ic('up')}gesteigert`][c + 1]}</div></div>`; }).join('')}</div></section>
   <button class="btn main stick" data-act="tab" data-v="home">Fertig</button>`;
 }
 function setText(e) {
@@ -329,7 +363,7 @@ function historyView() {
 // ---------- Training bearbeiten / nachtragen ----------
 function openEditor(session, isNew) { go('edit', { draft: structuredClone(session), isNew }); }
 function newPast(dayId, slot) {
-  const day = planDay(dayId), entries = L.newEntries(day);
+  const day = planDay(dayId), entries = L.newEntries(day, weights());
   entries.forEach(e => e.sets.forEach(s => { s.state = 'done'; s.reps = s.target; }));
   openEditor({ id: L.uid(), dayId, dayName: day.name, status: 'done', date: slot || today(), plannedDate: slot || null, startedAt: null, endedAt: null, entries }, true);
 }
@@ -454,38 +488,43 @@ function probe(ev) {
 function planView() {
   return `<header><h1>Trainingsplan</h1><p class="muted">Tippe auf eine Übung, um sie zu ändern. Erfasste Trainings bleiben, wie sie sind.</p></header>
   ${meta.plan.map(d => `<section class="card">${head('home', esc(d.name))}<div class="row"><label class="field grow">Name<input data-in="dayName" data-day="${d.id}" maxlength="40" value="${esc(d.name)}"></label>
-    <label class="field grow">Wochentag<select data-in="weekday" data-day="${d.id}">${DAYS.map((n, i) => `<option value="${i + 1}" ${rule().days[d.id] === i + 1 ? 'selected' : ''}>${n}</option>`).join('')}</select></label></div>
+    ${d.free ? '' : `<label class="field grow">Wochentag<select data-in="weekday" data-day="${d.id}">${DAYS.map((n, i) => `<option value="${i + 1}" ${rule().days[d.id] === i + 1 ? 'selected' : ''}>${n}</option>`).join('')}</select></label>`}</div>${d.free ? '<p class="small muted">Ohne festen Tag. Startest du auf «Heute», wann immer du Zeit hast.</p>' : ''}
     <div class="list">${d.exercises.map((x, i) => `<div class="row"><button class="item grow" data-act="editEx" data-day="${d.id}" data-i="${i}"><span class="grow">${esc(x.name)} ${x.ss && i ? '<span class="tag">Superset</span>' : ''}<span class="small muted sub">${esc(targetText(x))} · ${equipText(x)}</span></span></button>
       <button class="icon" data-act="moveEx" data-day="${d.id}" data-i="${i}" data-n="-1" aria-label="${esc(x.name)} nach oben" ${i ? '' : 'disabled'}>${ic('up')}</button><button class="icon" data-act="moveEx" data-day="${d.id}" data-i="${i}" data-n="1" aria-label="${esc(x.name)} nach unten" ${i < d.exercises.length - 1 ? '' : 'disabled'}>${ic('down')}</button></div>`).join('')}</div>
     <button class="btn tonal" data-act="editEx" data-day="${d.id}" data-i="-1">${ic('plus')}Übung hinzufügen</button></section>`).join('')}`;
 }
 function exerciseView() {
-  const x = ui.draft;
+  const x = ui.draft, was = planEx(x.id);
   return `<header class="row"><button class="icon" data-act="tab" data-v="plan" aria-label="Zurück">${ic('back')}</button><h2 class="grow">${ui.i < 0 ? 'Neue Übung' : 'Übung ändern'}</h2></header>
   <section class="card"><label class="field">Name<input data-in="xName" maxlength="80" value="${esc(x.name)}"></label>
     <label class="field">Art<select data-in="xEquip">${Object.entries(EQUIP).map(([k, v]) => `<option value="${k}" ${k === x.equip ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
     ${x.equip === 'BW' ? '' : `<label class="field">Aktuelles Gewicht (kg)<input data-in="xWeight" inputmode="decimal" value="${kg(x.weight)}"></label><label class="field">Startgewicht (zur Orientierung)<input data-in="xRange" maxlength="80" value="${esc(x.range)}"></label>`}</section>
-  <section class="card"><h3>Ziel-Wiederholungen</h3><div class="sets body">${x.target.map((n, i) => `<span class="muted small">Satz ${i + 1}</span><input class="cell" inputmode="numeric" data-in="xTarget" data-s="${i}" aria-label="Ziel Satz ${i + 1}" value="${n}">`).join('')}</div>
-    <div class="row"><button class="btn slim grow" data-act="setCount" data-n="-1" ${x.target.length > 1 ? '' : 'disabled'}>Satz entfernen</button><button class="btn slim grow" data-act="setCount" data-n="1" ${x.target.length < 10 ? '' : 'disabled'}>Satz dazu</button></div>
-    ${x.target.length > 1 ? `<label class="check">Letzter Satz ist freiwillig<input type="checkbox" data-in="xOptional" ${x.optional ? 'checked' : ''}></label>` : ''}
+  <section class="card"><h3>Startziel pro Satz</h3>${was && (was.heavySets || was.targetReps.join() !== was.startReps.join()) ? `<p class="small muted">Aktuelles Ziel: ${esc(targetText(was))}. Änderst du Startziel, Gewicht oder Art, beginnt die Übung wieder beim Startziel.</p>` : ''}${was?.heavySets ? heavyBox(was) : ''}<div class="sets body">${x.startReps.map((n, i) => `<span class="muted small">Satz ${i + 1}</span><input class="cell" inputmode="numeric" data-in="xTarget" data-s="${i}" aria-label="Ziel Satz ${i + 1}" value="${n}">`).join('')}</div>
+    <div class="row"><button class="btn slim grow" data-act="setCount" data-n="-1" ${x.startReps.length > 1 ? '' : 'disabled'}>Satz entfernen</button><button class="btn slim grow" data-act="setCount" data-n="1" ${x.startReps.length < 10 ? '' : 'disabled'}>Satz dazu</button></div>
+    ${x.startReps.length > 1 ? `<label class="check">Letzter Satz ist freiwillig<input type="checkbox" data-in="xOptional" ${x.optional ? 'checked' : ''}></label>` : ''}
     ${ui.i === 0 || (ui.i < 0 && !planDay(ui.day).exercises.length) ? '' : `<label class="check">Superset mit der Übung davor<input type="checkbox" data-in="xSs" ${x.ss ? 'checked' : ''}></label>`}</section>
   <button class="btn main stick" data-act="saveEx">Speichern</button>${ui.i < 0 ? '' : '<button class="btn danger" data-act="removeEx">Übung entfernen</button>'}`;
 }
 
 // ---------- Mehr ----------
 function moreView() {
-  const s = meta.settings;
+  const s = meta.settings, w = s.weights;
   return `<header><h1>Mehr</h1></header>
   <section class="card">${head('timer', 'Pausentimer')}<label class="check">Nach jedem Satz starten<input type="checkbox" data-in="timerOn" ${s.timer ? 'checked' : ''}></label>
     <label class="field">Pause in Sekunden<input data-in="restLen" inputmode="numeric" value="${s.rest}"></label>
     <label class="check">Ton am Ende<input type="checkbox" data-in="soundOn" ${s.sound ? 'checked' : ''}></label><p class="small muted">Der Ton kommt nur, solange die App offen ist und das iPhone nicht auf lautlos steht.</p></section>
+  <section class="card">${head('home', 'Verfügbare Gewichte')}<p class="small muted">Danach richten sich die Vorschläge und die Plus- und Minus-Knöpfe im Training.</p>
+    <label class="field">Kurzhanteln in kg, mit Leerschlag getrennt<input data-in="wKh" value="${w.kh.map(kg).join(' ')}"></label>
+    <div class="row"><label class="field grow">Langhantelstange (kg)<input data-in="wNum" data-k="bar" inputmode="decimal" value="${kg(w.bar)}"></label><label class="field grow">Schritt total (kg)<input data-in="wNum" data-k="barStep" inputmode="decimal" value="${kg(w.barStep)}"></label></div>
+    <label class="field">Kabel und Maschine: Schritt pro Seite (kg)<input data-in="wNum" data-k="cable" inputmode="decimal" value="${kg(w.cable)}"></label>
+    <label class="check">Kabel als Total beider Seiten erfassen<input type="checkbox" data-in="wTotal" ${w.cableTotal ? 'checked' : ''}></label></section>
   <section class="card">${head('save', 'Deine Daten')}<p class="small muted">Alles liegt nur auf diesem Gerät. Sichere es ab und zu, zum Beispiel in iCloud Drive. ${meta.lastBackup ? `Letzte Sicherung: ${long(meta.lastBackup)}.` : 'Du hast noch keine Sicherung.'}</p>
     <button class="btn main" data-act="export">Daten sichern</button><button class="btn" data-act="import">Sicherung einlesen</button><input type="file" id="file" accept=".json,application/json" hidden></section>`;
 }
 
 async function exportData() {
   const t = today();
-  const data = JSON.stringify({ app: 'fitness-tracker', version: 1, exportedAt: new Date().toISOString(), startDate: meta.startDate, plan: meta.plan, schedule: meta.schedule, settings: meta.settings, bodyweights: meta.bodyweights, sessions }, null, 1);
+  const data = JSON.stringify({ app: 'fitness-tracker', version: 1, exportedAt: new Date().toISOString(), startDate: meta.startDate, plan: meta.plan, planVersion: meta.planVersion, schedule: meta.schedule, settings: meta.settings, bodyweights: meta.bodyweights, sessions }, null, 1);
   const file = new File([data], `fitness-sicherung-${t}.json`, { type: 'application/json' });
   let shared = false;
   if (isIOS && navigator.canShare?.({ files: [file] })) {
@@ -506,8 +545,21 @@ async function importData(file) {
   if (await sheet('Sicherung einlesen?', `Die Datei enthält ${n} ${n === 1 ? 'Eintrag' : 'Einträge'}. Alles, was jetzt in der App steht (${sessions.length}${active ? ' und das laufende Training' : ''}), wird ersetzt.`, [['ok', 'Ersetzen', 'danger']]) !== 'ok') return;
   const { sessions: list, ...m } = b;
   m.lastBackup = null;
+  L.updatePlan(m);
   if (!await safe(db.replaceAll(m, list))) return;
   meta = m; sessions = list; active = null; go('home'); toast('Sicherung eingelesen.');
+}
+
+// Geänderte Übung speichern und ein laufendes Training daran anpassen
+async function applyPlan(x) {
+  const ok = await saveMeta(), e = active?.entries.find(v => v.exId === x.id);
+  if (e) {
+    L.replan(e, x, weights());
+    if (ui.view === 'workout') setPos(active.pos);
+    await safe(db.saveActive(active));
+  }
+  render();
+  return ok;
 }
 
 // ---------- Aktionen ----------
@@ -521,6 +573,11 @@ const acts = {
   async choose() {
     const id = await sheet('Welches Training?', 'Wähle, was du heute machst.', meta.plan.map(d => [d.id, d.name]));
     if (id) startWorkout(id);
+  },
+  async startExtra() {
+    const list = planDay('extra').exercises, n = list.reduce((a, x) => a + x.startReps.length, 0);
+    if (list.length && await sheet('Spontanes Training', `${setCountText(n)}: ${list.map(x => x.name).join(', ')}.`, [['ok', 'Training starten', 'main']]) !== 'ok') return;
+    startWorkout('extra');
   },
   async choosePast() {
     const id = await sheet('Training nachtragen', 'Welches Training hast du gemacht?', meta.plan.map(d => [d.id, d.name]));
@@ -549,7 +606,7 @@ const acts = {
   reps(d) { cur.reps = Math.min(999, Math.max(0, cur.reps + Number(d.n))); $('#reps').value = cur.reps; },
   kg(d) {
     const e = active.entries[L.buildSteps(active.entries)[active.pos].e];
-    cur.weight = Math.min(999, Math.max(0, cur.weight + Number(d.n) * L.stepFor(e.equip))); $('#kg').value = kg(cur.weight);
+    cur.weight = (d.n > 0 ? L.nextWeight : L.lowerWeight)(e.equip, cur.weight, weights()) ?? cur.weight; $('#kg').value = kg(cur.weight);
   },
   async saveSet() {
     if (Date.now() - lastSave < 500) return; // schützt vor Doppeltipp
@@ -582,15 +639,25 @@ const acts = {
   },
   restMore() { active.restEnd = Math.max(active.restEnd, Date.now()) + 30000; active.beeped = false; tick(); safe(db.saveActive(active)); },
   restStop() { active.restEnd = null; tick(); safe(db.saveActive(active)); },
-  async raise(d) {
-    const e = active.entries[L.buildSteps(active.entries)[active.pos].e], x = planEx(e.exId), n = Number(d.n);
-    if (x.equip === 'BW') { x.target = x.target.map(v => v + n); e.sets.forEach((s, i) => { s.target = x.target[i] ?? s.target + n; }); }
-    else { x.weight += n; e.weight = x.weight; e.sets.forEach(s => { s.weight = x.weight; }); }
-    await saveMeta(); setPos(active.pos); await safe(db.saveActive(active)); render(); toast('Übernommen.');
+  // Vorschlag beantworten. Gilt sofort im Training und steht danach im Plan.
+  async acceptHint(d) {
+    const e = active.entries[L.buildSteps(active.entries)[active.pos].e], x = planEx(e.exId), s = L.suggestion(x, sessions, weights());
+    if (!s) return;
+    Object.assign(x, L.accept(x, s, weights(), Number(d.v)));
+    if (await applyPlan(x)) toast('Übernommen.');
   },
-  async ignore(d) {
-    planEx(active.entries[L.buildSteps(active.entries)[active.pos].e].exId).dismissed = d.s;
+  async ignoreHint() {
+    const x = planEx(active.entries[L.buildSteps(active.entries)[active.pos].e].exId), s = L.suggestion(x, sessions, weights());
+    if (s) Object.assign(x, L.ignore(x, s));
     await saveMeta(); render();
+  },
+  async stopHeavy(d) {
+    const x = planEx(d.ex);
+    if (await sheet('Satzweise Steigerung abbrechen?', `Alle Sätze von ${x.name} sind dann wieder mit ${kg(x.weight)} kg geplant.`, [['ok', 'Ja, abbrechen', 'danger']], 'Weiterführen') !== 'ok') return;
+    const now = L.stopHeavy(x, weights());
+    Object.assign(x, now);
+    if (ui.view === 'exercise') Object.assign(ui.draft, structuredClone(now));
+    if (await applyPlan(x)) toast('Abgebrochen.');
   },
   async endWorkout() {
     const n = L.sessionStats(active).sets;
@@ -599,7 +666,7 @@ const acts = {
     if (v === 'end') finishWorkout();
     if (v === 'drop' && await safe(db.saveActive(null))) { active = null; go('home'); }
   },
-  async adopt(d) { planEx(d.ex).weight = Number(d.w); await saveMeta(); render(); toast('Für nächstes Mal übernommen.'); },
+  async adopt(d) { const x = planEx(d.ex); Object.assign(x, L.changeWeight(x, Number(d.w))); await saveMeta(); render(); toast('Für nächstes Mal übernommen.'); },
 
   month: d => { ui.month = L.addMonths(ui.month || today().slice(0, 7), Number(d.n)); render(); },
   async calDay(d) {
@@ -636,7 +703,7 @@ const acts = {
 
   editEx(d) {
     const i = Number(d.i);
-    const x = i < 0 ? { id: L.uid(), name: '', equip: 'KH', target: [10, 10, 10], weight: 10, range: '', ss: false, optional: 0, dismissed: null } : planDay(d.day).exercises[i];
+    const x = i < 0 ? L.newExercise('', 'KH', [10, 10, 10], 10) : planDay(d.day).exercises[i];
     go('exercise', { draft: structuredClone(x), day: d.day, i });
   },
   async moveEx(d) {
@@ -647,17 +714,18 @@ const acts = {
   },
   setCount(d) {
     const x = ui.draft;
-    if (d.n > 0) x.target.push(x.target[x.target.length - 1]); else x.target.pop();
-    if (x.target.length < 2) x.optional = 0;
+    if (d.n > 0) x.startReps.push(x.startReps[x.startReps.length - 1]); else x.startReps.pop();
+    if (x.startReps.length < 2) x.optional = 0;
     render();
   },
   async saveEx() {
-    const x = ui.draft, list = planDay(ui.day).exercises;
+    let x = ui.draft; const list = planDay(ui.day).exercises;
     x.name = x.name.trim();
     if (!x.name) return toast('Bitte einen Namen eingeben.', true);
-    if (x.target.some(n => !Number.isInteger(n) || n < 1)) return toast('Bitte bei jedem Satz eine Zahl ab 1 eingeben.', true);
+    if (x.startReps.some(n => !Number.isInteger(n) || n < 1)) return toast('Bitte bei jedem Satz eine Zahl ab 1 eingeben.', true);
     if (x.equip === 'BW') x.weight = 0;
     if (x.weight === null) return toast('Bitte ein gültiges Gewicht eingeben.', true);
+    x = L.editedExercise(list[ui.i], x);
     if (ui.i < 0) list.push(x); else list[ui.i] = x;
     list[0].ss = false;
     if (await saveMeta()) { go('plan'); toast('Gespeichert.'); }
@@ -684,6 +752,11 @@ const acts = {
   import: () => $('#file').click(),
 };
 
+async function saveWeights(change) {
+  meta.settings.weights = L.cleanWeights({ ...weights(), ...change });
+  if (await saveMeta()) { render(); toast('Gespeichert.'); }
+}
+
 // Eingabefelder. "live" bei jedem Zeichen, "commit" beim Verlassen des Felds.
 const live = {
   reps: v => { const n = parse(v); if (n !== null) cur.reps = Math.round(n); },
@@ -694,7 +767,7 @@ const live = {
   xName: v => { ui.draft.name = v; },
   xWeight: v => { ui.draft.weight = parse(v); },
   xRange: v => { ui.draft.range = v; },
-  xTarget: (v, d) => { ui.draft.target[d.s] = parse(v); },
+  xTarget: (v, d) => { ui.draft.startReps[d.s] = parse(v); },
 };
 const commit = {
   ex: v => { ui.ex = v; render(); },
@@ -708,6 +781,17 @@ const commit = {
     await saveMeta(); render();
   },
   timerOn: (v, d, el) => { meta.settings.timer = el.checked; saveMeta(); },
+  wKh(v, d, el) {
+    const list = v.trim().split(/[\s;]+/).map(t => parse(t.replace(/,$/, '')));
+    if (list.some(n => !n)) { el.value = weights().kh.map(kg).join(' '); return toast('Bitte nur Gewichte in kg eingeben, zum Beispiel 5 7.5 10.', true); }
+    saveWeights({ kh: list });
+  },
+  wNum(v, d, el) {
+    const n = parse(v);
+    if (n === null || n > 100 || (d.k !== 'bar' && n < .1)) { el.value = kg(weights()[d.k]); return toast('Bitte ein gültiges Gewicht eingeben.', true); }
+    saveWeights({ [d.k]: n });
+  },
+  wTotal: (v, d, el) => saveWeights({ cableTotal: el.checked }),
   soundOn: (v, d, el) => { meta.settings.sound = el.checked; saveMeta(); },
   restLen(v, d, el) {
     const n = parse(v);
@@ -753,9 +837,12 @@ async function init() {
     const d = await db.load();
     sessions = d.sessions; active = d.active;
     const t = today();
-    meta = d.meta || { plan: L.defaultPlan(), schedule: L.defaultSchedule(t), settings: { rest: 90, timer: true, sound: true }, startDate: t, lastBackup: null };
+    meta = d.meta || { plan: L.defaultPlan(), planVersion: L.PLAN_VERSION, schedule: L.defaultSchedule(t), settings: { rest: 90, timer: true, sound: true }, startDate: t, lastBackup: null };
     meta.bodyweights ||= [];
-    if (!d.meta) await db.saveMeta(meta);
+    // Ältere Daten um die Felder für die Steigerung ergänzen. Trainings bleiben unverändert.
+    const upgraded = [L.upgradePlan(meta.plan), L.updatePlan(meta), !meta.settings.weights].some(Boolean);
+    meta.settings.weights = L.cleanWeights(meta.settings.weights);
+    if (!d.meta || upgraded) await db.saveMeta(meta);
   } catch (e) {
     console.error(e);
     $('#app').innerHTML = `<section class="card empty"><span class="mark bad">${ic('alert')}</span><h2>Der Speicher lässt sich nicht öffnen</h2><p class="muted">Schliesse die App ganz und öffne sie neu. Im privaten Modus von Safari kann die App nichts speichern.</p></section>`;

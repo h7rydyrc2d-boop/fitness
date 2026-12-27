@@ -253,6 +253,7 @@ dialog p { color: var(--text-2); margin-bottom: var(--s2); }
 .three .btn { font-size: var(--t-sm); padding: var(--s1); background: none; color: var(--text-2); }
 .hint { background: var(--ok-soft); border-radius: var(--r-card); padding: var(--s3); display: grid; gap: var(--s2); }
 .hint .row { flex-wrap: wrap; }
+.hint.plain { background: var(--card); }
 
 /* Verlauf */
 .log { width: 100%; text-align: left; }
