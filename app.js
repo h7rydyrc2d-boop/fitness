@@ -1,8 +1,8 @@
 import * as L from './logic.js';
 import * as db from './db.js';
 
-// Steht unter «Mehr». Muss gleich sein wie in sw.js. Kleine Änderung: 13.0 → 13.1, grosse: 13.1 → 14.0
-const APP_VERSION = '13.0';
+// Steht unter «Mehr». Muss gleich sein wie in sw.js. Kleine Änderung: 14.0 → 14.1, grosse: 14.1 → 15.0
+const APP_VERSION = '14.0';
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const today = () => L.iso(new Date());
@@ -26,6 +26,7 @@ const ICONS = {
   cup: '<path d="M7 3.500h10v6a5 5 0 0 1-10 0zM12 14.500v4M8 20.500h8M7 5.500H3.800c0 3.200 1.200 5 3.600 5.300M17 5.500h3.200c0 3.200-1.200 5-3.600 5.300"/>',
   todo: '<path d="M4 6.6l1.7 1.7L8.800 5.200M4 16.600l1.700 1.700 3.100-3.100M12.500 7h7.500M12.500 17h7.500"/>',
   trend: '<path d="M3.500 17l5.500-6 4 3.500L20 7M14.500 6.500H20.500V12.500"/>',
+  moon: '<path d="M19.500 14.500A8 8 0 0 1 9.500 4.500a8 8 0 1 0 10 10z"/>', swap: '<path d="M4 8h14M14.500 4.500L18 8l-3.500 3.500M20 16H6M9.500 12.500L6 16l3.500 3.500"/>',
   next: '<path d="M9.5 6l6 6-6 6"/>',
   home: '<path d="M3.200 10v4M7 6.800v10.400M17 6.800v10.400M20.800 10v4M7 12h10"/>',
   history: '<circle cx="12" cy="12" r="8.700"/><path d="M12 7.200V12l3.200 1.900"/>',
@@ -43,6 +44,16 @@ const ic = name => (ICONS[name] ? `<svg class="ic" viewBox="0 0 24 24" aria-hidd
 const head = (icon, text) => `<h2 class="head">${ic(icon)}<span>${text}</span></h2>`;
 const stat = (value, label) => `<span class="stat"><b>${value}</b><span>${label}</span></span>`;
 const equipText = x => EQUIP[x.equip].replace(/ /g, '\u00a0'); // bricht nicht mitten im Wort um
+// Ring aus einzelnen Stücken: [[Klasse, Anteil], …], beginnt oben und läuft im Uhrzeigersinn
+function ring(parts) {
+  const R = 108, all = parts.reduce((n, [, v]) => n + v, 0), gap = 5; let at = 0;
+  const p = a => `${(120 + R * Math.sin(a * Math.PI / 180)).toFixed(1)} ${(120 - R * Math.cos(a * Math.PI / 180)).toFixed(1)}`;
+  return `<svg class="arcs" viewBox="0 0 240 240" aria-hidden="true"><circle class="disc" cx="120" cy="120" r="90"/>${parts.map(([cls, v]) => {
+    const from = at / all * 360 + gap; at += v;
+    const to = Math.max(from + .5, at / all * 360 - gap);
+    return `<path d="M${p(from)}A${R} ${R} 0 ${to - from > 180 ? 1 : 0} 1 ${p(to)}" class="${cls}"/>`; }).join('')}</svg>`;
+}
+const roundBtn = (icon, text, data) => `<button ${data}><i>${ic(icon)}</i><span>${text}</span></button>`;
 const upTag = text => `<span class="tag up">${ic('up')}${text}</span>`;
 
 let meta, sessions, active;
@@ -173,13 +184,12 @@ function homeView() {
     const s = own.find(x => x.st !== 'done' && x.st !== 'madeup') || own[0] || (sessions.some(x => x.status === 'done' && x.date === d) ? { st: 'done' } : null);
     const [label, cls, icon] = s ? STATUS[s.st] : ['', 'none', ''], name = s?.dayId ? planDay(s.dayId).name : '';
     return `<div class="day ${d === t ? 'now' : ''} " role="img" aria-label="${dayName(d)}${name ? `, ${esc(name)}` : ''}${label ? `, ${label}` : ''}"><small>${dayName(d).slice(0, 2)}</small><span class="mark ${cls}">${ic(icon) || Number(d.slice(8))}</span><b>${esc(name.split(' ')[0])}</b></div>`; }).join('')}</div>
-  ${active ? `<section class="card hero"><div><p class="small muted">Läuft gerade</p><h2>${esc(active.dayName)}</h2><p class="muted">${setCountText(L.sessionStats(active).sets)} gespeichert${active.date === t ? '' : ` · seit ${short(active.date)}`}</p></div>
-    <div class="row"><button class="btn main grow" data-act="resume">${ic('play')}Weiter</button><button class="btn slim" data-act="endWorkout">Beenden</button></div></section>` : ''}
-  ${!active && next ? `<section class="card hero"><div><p class="small muted">${isToday ? 'Heute geplant' : `Als Nächstes · ${dayName(next.date)}, ${short(next.date)}`}</p><h2>${esc(day.name)}</h2><p class="muted">${L.blocks(day.exercises).length} Übungen · ${setCountText(day.exercises.reduce((n, x) => n + x.startReps.length, 0))}</p></div>
-    ${isToday ? `<button class="btn main" data-act="start" data-day="${next.dayId}" data-slot="${next.date}">${ic('play')}Training starten</button>
-    <div class="row"><button class="btn slim grow" data-act="miss" data-day="${next.dayId}" data-slot="${t}">Verschlafen</button><button class="btn slim grow" data-act="choose">Anderes Training</button></div>`
-    : `<div class="row"><button class="btn main grow" data-act="start" data-day="${next.dayId}">${ic('play')}Jetzt starten</button><button class="btn slim" data-act="choose">Anderes</button></div>`}</section>` : ''}
-  <div class="row">${!active && planDay('extra') ? `<button class="btn tonal slim grow" data-act="startExtra">${ic('plus')}Spontanes Training</button>` : ''}<button class="btn tonal slim grow" data-act="newBike">${ic('bike')}Airbike eintragen</button></div>
+  ${active ? `<div class="stack"><section class="card hero"><div><p class="muted">Läuft gerade</p><h2>${esc(active.dayName)}</h2><p class="muted">${setCountText(L.sessionStats(active).sets)} gespeichert${active.date === t ? '' : ` · seit ${short(active.date)}`}</p></div>
+    <div class="row"><button class="btn main grow" data-act="resume">${ic('play')}Weiter</button><button class="btn slim" data-act="endWorkout">Beenden</button></div></section></div>` : ''}
+  ${!active && next ? `<div class="stack"><section class="card hero"><div><p class="muted">${isToday ? 'Heute geplant' : `Als Nächstes · ${dayName(next.date)}, ${short(next.date)}`}</p><h2>${esc(day.name)}</h2><p class="muted">${L.blocks(day.exercises).length} Übungen · ${setCountText(day.exercises.reduce((n, x) => n + x.startReps.length, 0))}</p></div>
+    ${isToday ? `<button class="btn main" data-act="start" data-day="${next.dayId}" data-slot="${next.date}">${ic('play')}Training starten</button>`
+    : `<button class="btn main" data-act="start" data-day="${next.dayId}">${ic('play')}Jetzt starten</button>`}</section></div>` : ''}
+  <div class="rounds">${!active && next && isToday ? roundBtn('moon', 'Verschlafen', `data-act="miss" data-day="${next.dayId}" data-slot="${t}"`) : ''}${!active && next ? roundBtn('swap', isToday ? 'Anderes Training' : 'Anderes', 'data-act="choose"') : ''}${!active && planDay('extra') ? roundBtn('plus', 'Spontanes Training', 'data-act="startExtra"') : ''}${roundBtn('bike', 'Airbike eintragen', 'data-act="newBike"')}</div>
   ${(active || isToday) && !bwOn(t) ? `<section class="card">${head('body', 'Körpergewicht')}${bwForm('home', 'Heute')}</section>` : ''}
   ${missedToday && !active ? `<section class="card"><h3>${esc(planDay(missedToday.dayId).name)} von heute</h3><p class="small muted">Als verschlafen eingetragen. Du kannst es heute noch machen oder an einem anderen Tag nachholen.</p>
     <div class="row"><button class="btn slim grow" data-act="start" data-day="${missedToday.dayId}" data-slot="${t}">Doch trainieren</button><button class="btn slim grow" data-act="unmiss" data-day="${missedToday.dayId}" data-slot="${t}">Rückgängig</button></div></section>` : ''}
@@ -230,16 +240,18 @@ function workoutView() {
       <div class="grow"><b>Übung ${st.block + 1}/${nBlocks} · Satz ${st.s + 1}/${entry.sets.length}</b><div class="small muted">${esc(active.dayName)}</div></div>
       <button class="btn slim" data-act="endWorkout">Beenden</button></div>
     <div class="segs">${Array.from({ length: nBlocks }, (_, b) => { const own = steps.filter(x => x.block === b); return `<i style="--p:${own.filter(x => active.entries[x.e].sets[x.s].state).length / own.length * 100}%"></i>`; }).join('')}</div>
-    <div><h1>${esc(entry.name)}</h1><p class="muted small">${partners.length > 1 ? `Superset mit ${esc(partners.filter(i => i !== st.e).map(i => active.entries[i].name).join(', '))} · ` : ''}${body ? 'Körpergewicht' : `Startgewicht ${esc(entry.range || '–')}`}${optional ? ' · freiwilliger Satz' : ''}</p></div>
+    <div class="title"><h1>${esc(entry.name)}</h1><p class="muted small">${partners.length > 1 ? `Superset mit ${esc(partners.filter(i => i !== st.e).map(i => active.entries[i].name).join(', '))} · ` : ''}${body ? 'Körpergewicht' : `Startgewicht ${esc(entry.range || '–')}`}${optional ? ' · freiwilliger Satz' : ''}</p></div>
     ${hint ? hintBox(ex, hint) : ''}${ex?.heavySets ? heavyBox(ex) : ''}
     <div class="dots">${entry.sets.map((x, i) => `<span class="${x.state === 'done' ? 'ok' : ''} ${i === st.s ? 'now' : ''}">${x.state === 'done' ? x.reps : x.state === 'skipped' ? '–' : '·'}</span>`).join('')}</div>
-    <div class="push ask"><h2>Wie viele Wiederholungen hast du gemacht?</h2><p class="muted">Ziel ${set.target}${entry.heavySets ? ` × ${kg(L.presetWeight(entry, st.s))} kg` : ''} · ${prev ? `letztes Mal ${prev.reps}${body ? '' : ` × ${kg(prev.weight)} kg`}` : 'noch kein Vergleich'}</p></div>
-    <div class="stepper"><button class="step" data-act="reps" data-n="-1" aria-label="Eine Wiederholung weniger">${ic('minus')}</button>
-      <input id="reps" data-in="reps" inputmode="numeric" value="${cur.reps}" aria-label="Wiederholungen"><button class="step" data-act="reps" data-n="1" aria-label="Eine Wiederholung mehr">${ic('plus')}</button></div>
-    ${body ? '' : `<div class="stepper kg"><button class="step" data-act="kg" data-n="-1" aria-label="Weniger Gewicht">${ic('minus')}</button>
+    <h2 class="ask">Wie viele Wiederholungen hast du gemacht?</h2>
+    <div class="reps"><div class="dial">${ring(entry.sets.map((x, i) => [i === st.s ? 'a-now' : x.state === 'done' ? 'a-ok' : '', 1]))}<input id="reps" data-in="reps" inputmode="numeric" value="${cur.reps}" aria-label="Wiederholungen"></div>
+      <button class="step less" data-act="reps" data-n="-1" aria-label="Eine Wiederholung weniger">${ic('minus')}</button>
+      <p class="goal"><b>Ziel ${set.target}${entry.heavySets ? ` × ${kg(L.presetWeight(entry, st.s))} kg` : ''}</b> ${prev ? `letztes Mal ${prev.reps}${body ? '' : ` × ${kg(prev.weight)} kg`}` : 'noch kein Vergleich'}</p>
+      <button class="step plus" data-act="reps" data-n="1" aria-label="Eine Wiederholung mehr">${ic('plus')}</button></div>
+    <div class="under">${body ? '' : `<div class="kg"><button class="step" data-act="kg" data-n="-1" aria-label="Weniger Gewicht">${ic('minus')}</button>
       <label><input id="kg" data-in="kg" inputmode="decimal" value="${kg(cur.weight)}" aria-label="Gewicht in kg"><span class="muted">kg</span></label><button class="step" data-act="kg" data-n="1" aria-label="Mehr Gewicht">${ic('plus')}</button></div>`}
-    <div class="timer row" id="timer" hidden><span class="muted small" id="restLabel">Pause</span><b class="grow" id="rest"></b><button class="btn slim" data-act="restMore">+30 s</button><button class="btn slim" data-act="restStop">Weg</button></div>
-    <details ${entry.note ? 'open' : ''}><summary>Notiz zur Übung</summary><textarea data-in="note" maxlength="1000" aria-label="Notiz">${esc(entry.note)}</textarea></details>
+    <div class="timer" id="timer" hidden><span class="muted small" id="restLabel">Pause</span><b id="rest" style="flex:1"></b><button class="btn slim" data-act="restMore">+30 s</button><button class="btn slim" data-act="restStop">Weg</button></div>
+    <details ${entry.note ? 'open' : ''}><summary>Notiz zur Übung</summary><textarea data-in="note" maxlength="1000" aria-label="Notiz">${esc(entry.note)}</textarea></details></div>
     <div class="dock"><button class="btn main" data-act="saveSet">Satz speichern</button>
       <div class="three"><button class="btn" data-act="back" ${active.pos ? '' : 'disabled'}>Zurück</button><button class="btn" data-act="skipSet">Satz auslassen</button><button class="btn" data-act="skipEx">Übung auslassen</button></div></div>
   </div>`;
@@ -307,8 +319,8 @@ function summaryView() {
   const pst = prev && L.sessionStats(prev);
   const diff = pst ? st.volume - pst.volume : 0;
   const moved = s.entries.filter(e => { const x = planEx(e.exId); return x && L.ownWeight(x, e) !== null; });
-  return `<header><p class="muted">${long(s.date)}</p><h1>${esc(s.dayName)} geschafft</h1></header>
-  <section class="card"><div class="stats">${stat(st.minutes ?? '–', 'Minuten')}${stat(big(st.volume), 'kg Volumen')}${stat(`${st.hit}/${st.sets}`, 'Ziel erreicht')}</div>
+  return `<header class="finish"><p class="muted">${long(s.date)}</p><h1>${esc(s.dayName)} geschafft</h1><div class="gauge small-ring">${ring(s.entries.map(e => [L.doneSets(e).length ? 'a-ok' : '', 1]))}<div>${ic('check')}</div></div></header>
+  <section class="sum"><div class="stats">${stat(st.minutes ?? '–', 'Minuten')}${stat(big(st.volume), 'kg Volumen')}${stat(`${st.hit}/${st.sets}`, 'Ziel erreicht')}</div>
     ${st.bodyReps ? `<p>${st.bodyReps} Wiederholungen mit Körpergewicht</p>` : ''}
     <p class="withic ${prev && diff > 0 ? 'good' : 'muted'}">${prev && diff ? ic(diff > 0 ? 'up' : 'down') : ''}${prev ? `${diff === 0 ? 'Gleich viel Volumen wie' : `${big(Math.abs(diff))} kg ${diff > 0 ? 'mehr' : 'weniger'} Volumen als`} am ${short(prev.date)}` : 'Das ist dein erstes Training dieser Art. Ab dem nächsten Mal siehst du hier den Vergleich.'}</p></section>
   ${s.date === today() ? `<section class="card">${bwOn(s.date) ? `<p class="withic">${ic('check')}<span>Körpergewicht heute: <b>${kg(bwOn(s.date).kg)} kg</b></span></p>` : bwForm('summary')}</section>` : ''}
@@ -353,12 +365,12 @@ function historyView() {
   ${list.map(s => {
     const m = L.toDate(s.date).toLocaleDateString('de-CH', { month: 'long', year: 'numeric' });
     const top = m === month ? '' : `<h2 class="month">${m}</h2>`; month = m;
-    if (s.bike) return `${top}<button class="card log" data-act="editBike" data-id="${esc(s.id)}"><span class="row">${dateBox(s.date)}<span class="grow"><b class="log-name withic">${ic('bike')}Airbike</b><span class="small muted">${dayName(s.date)}</span></span><span class="muted">${ic('next')}</span></span>
+    if (s.bike) return `${top}<button class="card log air" data-act="editBike" data-id="${esc(s.id)}"><span class="row">${dateBox(s.date)}<span class="grow"><b class="log-name withic">${ic('bike')}Airbike</b><span class="small muted">${dayName(s.date)}</span></span><span class="muted">${ic('next')}</span></span>
       <span class="stats">${stat(duration(s.seconds), 'Minuten')}${stat(km2(s), 'km')}${stat(one(L.bikeSpeed(s)), 'km/h')}</span></button>`;
     if (s.status === 'missed') {
       const st = L.slotStatus({ date: s.plannedDate, dayId: s.dayId }, sessions, t);
       const fixed = st === 'done' || st === 'madeup';
-      return `${top}<button class="card log" data-act="missedMenu" data-id="${esc(s.id)}"><span class="row">${dateBox(s.date)}<span class="grow"><b class="log-name">${esc(title(s))}</b><span class="small muted">${dayName(s.date)}</span></span><span class="small ${fixed ? 'muted' : 'bad'}">${fixed ? 'nachgeholt' : 'verschlafen'}</span></span></button>`;
+      return `${top}<button class="card log miss" data-act="missedMenu" data-id="${esc(s.id)}"><span class="row">${dateBox(s.date)}<span class="grow"><b class="log-name">${esc(title(s))}</b><span class="small muted">${dayName(s.date)}</span></span><span class="small ${fixed ? 'muted' : 'bad'}">${fixed ? 'nachgeholt' : 'verschlafen'}</span></span></button>`;
     }
     const st = L.sessionStats(s);
     return `${top}<button class="card log" data-act="edit" data-id="${esc(s.id)}"><span class="row">${dateBox(s.date)}<span class="grow"><b class="log-name">${esc(title(s))}</b><span class="small muted">${dayName(s.date)}${s.plannedDate && s.plannedDate < s.date ? ` · nachgeholt vom ${short(s.plannedDate)}` : ''}</span></span><span class="muted">${ic('next')}</span></span>
@@ -434,7 +446,7 @@ function delta(pts, unit, neutral) {
   return `<p class="delta ${cls}">${d ? ic(d > 0 ? 'up' : 'down') : ''}<span><b>${d ? `${d > 0 ? '+' : '−'}${num(Math.abs(d))} ${unit}` : 'gleich'}</b><br>seit ${short(pts[0].date)}</span></p>`;
 }
 const top = (pts, unit, k, neutral) => `<div class="row top"><div class="grow">${figure(pts[pts.length - 1], unit, k)}</div>${delta(pts, unit, neutral)}</div>`;
-const tile = (value, label) => `<div class="tile"><b>${value}</b>${label}</div>`;
+const tile = (value, label, cls = '') => `<div class="tile ${cls}"><b>${value}</b>${label}</div>`;
 function bodyReport() {
   const all = meta.bodyweights, pts = all.filter(b => b.date >= rangeStart()).map(b => ({ date: b.date, v: b.kg }));
   charts.bw = pts.length ? { pts, unit: 'kg' } : null;
@@ -465,6 +477,10 @@ function bikeReport(seg) {
     <h3>Bestleistungen</h3><div class="tiles three-up">${tile(`${one(L.bikeKm(far))}<small> km</small>`, `Weiteste<br>${when(far)}`)}${tile(`${one(L.bikeSpeed(fast))}<small> km/h</small>`, `Schnellste<br>${when(fast)}`)}${top10 ? tile(`${kg(L.bikeForm(top10))}<small> km</small>`, `Form<br>${when(top10)}`) : ''}</div>
     <details><summary>Fahrten im Zeitraum</summary><table><tr><th>Datum</th><th>Zeit</th><th>km</th><th>km/h</th></tr>${[...own].reverse().map(b => `<tr><td>${when(b)}</td><td>${duration(b.seconds)}</td><td>${km2(b)}</td><td>${one(L.bikeSpeed(b))}</td></tr>`).join('')}</table></details>${add}</section>`;
 }
+function regularRing(r) {
+  const groups = [['a-ok', r.done], ['a-made', r.madeup], ['a-bad', r.missed], ['a-warn', r.open]].filter(([, n]) => n), all = groups.reduce((n, [, v]) => n + v, 0);
+  return ring(all <= 24 ? groups.flatMap(([cls, n]) => Array.from({ length: n }, () => [cls, 1])) : groups.map(([cls, n]) => [cls, Math.max(n, all / 24)]));
+}
 function reportView() {
   const t = today(), start = L.firstDay(meta.startDate, sessions);
   const from = [rangeStart(), start].sort().pop();
@@ -476,9 +492,9 @@ function reportView() {
   const seg = (list, val, act) => `<div class="seg">${list.map(([v, label]) => `<button data-act="${act}" data-v="${v}" aria-pressed="${v === val}">${label}</button>`).join('')}</div>`;
   return `<header><h1>Report</h1></header>
   ${seg([['4w', '4 Wochen'], ['3m', '3 Monate'], ['all', 'Alles']], ui.range, 'range')}
-  <section class="regular">${r.planned ? `<div class="gauge"><svg viewBox="0 0 240 176" aria-hidden="true">${Array.from({ length: 61 }, (_, i) => `<path d="M120 10v${i % 10 ? 15 : 21}" transform="rotate(${i * 4 - 120} 120 120)" class="${r.rate && i <= r.rate * .6 ? 'on' : ''}"/>`).join('')}</svg><div><p class="small muted">Regelmässigkeit</p><div class="figure">${r.rate}<small>%</small></div></div></div>
-    <p class="center">${RANGES[ui.range]} hast du <b>${r.done + r.madeup} von ${r.planned}</b> geplanten Trainings gemacht.</p>
-    <div class="tiles">${tile(r.done, 'am geplanten Tag')}${tile(r.madeup, 'nachgeholt')}${tile(r.missed, 'verschlafen')}${r.open ? tile(r.open, 'offen') : ''}${tile(streak, `volle ${streak === 1 ? 'Woche' : 'Wochen'} in Folge`)}</div>` : '<p class="muted">Noch keine Trainings in diesem Zeitraum.</p>'}</section>
+  <section class="regular">${r.planned ? `<div class="card"><div class="gauge">${regularRing(r)}<div><p class="muted">Regelmässigkeit</p><div class="figure">${r.rate}<small>%</small></div></div></div>
+    <p class="center">${RANGES[ui.range]} hast du <b>${r.done + r.madeup} von ${r.planned}</b> geplanten Trainings gemacht.</p></div>
+    <div class="tiles">${tile(r.done, 'am geplanten Tag', 'c-ok')}${tile(r.madeup, 'nachgeholt', 'c-made')}${tile(r.missed, 'verschlafen', 'c-bad')}${r.open ? tile(r.open, 'offen', 'c-warn') : ''}${tile(streak, `volle ${streak === 1 ? 'Woche' : 'Wochen'} in Folge`)}</div>` : '<p class="muted">Noch keine Trainings in diesem Zeitraum.</p>'}</section>
   ${ui.ex ? exerciseReport(seg) : ''}
   ${bikeReport(seg)}
   ${bodyReport()}
@@ -520,13 +536,14 @@ function chart(pts, label, k, bars = false, least = 2) {
   const jump = Math.max(1, Math.ceil(span / 28)) * 7, days = [];
   for (let d = 0; d <= span; d += jump) days.push(d);
   const bw = Math.max(3, Math.min(11, (right - CH.l) / (span + 1) * 1.6)), end = pts[pts.length - 1];
+  const line = pts.map((p, i) => { const q = pts[i - 1]; return i ? `C${(q.x + p.x) / 2} ${q.y} ${(q.x + p.x) / 2} ${p.y} ${p.x} ${p.y}` : `M${p.x} ${p.y}`; }).join('');
   return `<svg class="chart" data-k="${k}" viewBox="0 0 ${CH.w} ${CH.h}" role="img" aria-label="${esc(label)}">
     ${ticks.map(v => `<line class="grid" x1="${CH.l}" x2="${right}" y1="${y(v)}" y2="${y(v)}"/><text x="${right + 7}" y="${y(v) + 4}">${num(v)}</text>`).join('')}
     ${days.map(d => { const x = span ? at(d) - 8 : at(d); return x < right - 30 ? `<text x="${x + 4}" y="${CH.h - 8}">${short(L.addDays(first, d))}</text>` : ''; }).join('')}
     <line class="cross" id="${k}-cross" y1="${CH.t}" y2="${base}" x1="${end.x}" x2="${end.x}" visibility="hidden"/>
     ${bars ? pts.map(p => { const h = Math.max(0, base - p.y), r = Math.min(3, h, bw / 2); return `<path d="M${p.x - bw / 2} ${base}v${-(h - r)}q0 ${-r} ${r} ${-r}h${bw - 2 * r}q${r} 0 ${r} ${r}v${h - r}z" class="bar"/>`; }).join('')
-    : `${span ? `<path d="M${pts[0].x} ${base}L${pts.map(p => `${p.x} ${p.y}`).join('L')}L${end.x} ${base}z" class="area"/>` : ''}<polyline points="${pts.map(p => `${p.x},${p.y}`).join(' ')}" class="curve"/>
-    ${(pts.length <= 14 ? pts : [end]).map(p => `<circle cx="${p.x}" cy="${p.y}" r="4"/>`).join('')}
+    : `${span ? `<defs><linearGradient id="${k}-fade" x1="0" y1="0" x2="0" y2="1"><stop class="from" offset="0"/><stop class="to" offset="1"/></linearGradient></defs><path d="${line}V${base}H${pts[0].x}z" fill="url(#${k}-fade)"/>` : ''}<path d="${line}" class="curve"/>
+    ${(pts.length <= 14 ? pts : [end]).map(p => `<circle cx="${p.x}" cy="${p.y}" r="3.5"/>`).join('')}
     <circle id="${k}-dot" r="6.5" cx="${end.x}" cy="${end.y}"/>`}</svg>`;
 }
 function probe(ev) {
@@ -903,6 +920,7 @@ const TABS = [['home', 'Heute'], ['history', 'Verlauf'], ['report', 'Report'], [
 function render() {
   $('#app').classList.remove('enter'); // nur beim Seitenwechsel einblenden
   document.body.classList.toggle('full', ['workout', 'summary', 'edit', 'exercise', 'bike'].includes(ui.view));
+  document.body.dataset.view = ui.view;
   $('#app').innerHTML = VIEWS[ui.view]();
   $('#tabs').innerHTML = TABS.map(([v, label]) => `<button data-act="tab" data-v="${v}" ${v === ui.view ? 'aria-current="page"' : ''}>${ic(v)}${label}</button>`).join('');
   tick(); keepAwake();
@@ -918,7 +936,7 @@ document.addEventListener('change', ev => {
   if (el.id === 'file') { if (el.files[0]) importData(el.files[0]); el.value = ''; return; }
   commit[el.dataset.in]?.(el.value, el.dataset, el);
 });
-document.addEventListener('focusin', ev => { if (ev.target.matches?.('.stepper input, .cell')) ev.target.select(); });
+document.addEventListener('focusin', ev => { if (ev.target.matches?.('#reps, #kg, .cell')) ev.target.select(); });
 document.addEventListener('pointerdown', probe);
 document.addEventListener('pointermove', probe);
 let shownDay = today();
