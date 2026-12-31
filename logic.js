@@ -440,6 +440,28 @@ export function record(sessions, entries, entry, set, reps, weight) {
   return rm > best(x => epley(x.weight, x.reps)) + 0.01 ? { kind: 'rm', value: rm } : null;
 }
 
+// ---------- Airbike ----------
+// Gespeichert wird, was eingetippt wurde (dist und unit: mi oder km). Kilometer werden daraus berechnet.
+export const MILE = 1.609344;
+export const bikeKm = b => (b.unit === 'mi' ? b.dist * MILE : b.dist);
+export const bikeSpeed = b => bikeKm(b) / (b.seconds / 3600);
+// Vergleichswert für verschieden lange Fahrten: So viele km wären es etwa in 10 Minuten gewesen.
+// Riegel-Formel: Wer länger fährt, wird etwas langsamer. Unter 3 Minuten ist die Schätzung zu ungenau.
+export const bikeForm = b => (b.seconds < 180 ? null : bikeKm(b) * (600 / b.seconds) ** (1 / 1.06));
+export function bikeTotals(list) {
+  const seconds = list.reduce((a, b) => a + b.seconds, 0), km = list.reduce((a, b) => a + bikeKm(b), 0);
+  return { count: list.length, seconds, km, speed: seconds ? km / (seconds / 3600) : 0 };
+}
+// Minuten pro Woche, ab der ersten Fahrt. Wochen ohne Fahrt zählen als 0.
+export function bikeWeeks(list, from, today) {
+  const own = list.filter(b => b.date >= monday(from) && b.date <= today), out = [];
+  if (!own.length) return out;
+  for (let w = monday(own.map(b => b.date).sort()[0]); w <= today; w = addDays(w, 7)) {
+    out.push({ date: w, v: own.filter(b => monday(b.date) === w).reduce((a, b) => a + b.seconds, 0) / 60 });
+  }
+  return out;
+}
+
 // ---------- Kalender ----------
 export const addMonths = (month, n) => { const d = toDate(month + '-01'); d.setMonth(d.getMonth() + n); return iso(d).slice(0, 7); };
 // Alle Tage eines Monats mit Status: done | madeup | missed | open | planned | null
@@ -514,6 +536,10 @@ export function cleanBackup(b, today) {
           }) };
       }) };
   });
+  // Ältere Sicherungen haben noch keine Airbike-Fahrten.
+  const airbike = (Array.isArray(b.airbike) ? b.airbike : [])
+    .filter(x => x && isDate(x.date) && num(x.seconds, 1, 86400, null) !== null && num(x.dist, .01, 999, null) !== null)
+    .map(x => ({ id: str(x.id) || uid(), date: x.date, seconds: x.seconds, dist: x.dist, unit: x.unit === 'km' ? 'km' : 'mi' }));
   const st = b.settings || {};
   // Ältere Sicherungen haben noch kein Körpergewicht.
   const bw = new Map();
@@ -521,7 +547,7 @@ export function cleanBackup(b, today) {
     const v = num(x && x.kg, 20, 400, null);
     if (x && isDate(x.date) && v !== null) bw.set(x.date, v);
   }
-  return { plan, planVersion: num(b.planVersion, 0, 999, 0), schedule, sessions, startDate: isDate(b.startDate) ? b.startDate : today,
+  return { plan, planVersion: num(b.planVersion, 0, 999, 0), schedule, sessions, startDate: isDate(b.startDate) ? b.startDate : today, airbike,
     bodyweights: [...bw].map(([date, kg]) => ({ date, kg })).sort((a, c) => a.date.localeCompare(c.date)),
     settings: { rest: num(st.rest, 10, 600, 90), timer: st.timer !== false, sound: st.sound !== false, weights: cleanWeights(st.weights) } };
 }

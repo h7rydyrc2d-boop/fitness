@@ -249,10 +249,15 @@ dialog p { color: var(--text-2); margin-bottom: var(--s2); }
 .timer { border-radius: var(--r-card); padding: var(--s1) var(--s1) var(--s1) var(--s3); background: var(--card); position: relative; overflow: hidden; }
 .timer::before { content: ""; position: absolute; inset: auto auto 0 0; height: 4px; width: var(--p, 100%); background: var(--accent); }
 .timer b { font-size: var(--t-xl); font-weight: 700; line-height: 1.2; }
-.three { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--s2); }
-.three .btn { font-size: var(--t-sm); padding: var(--s1); background: none; color: var(--text-2); }
+/* Knopfleiste: bleibt immer ganz sichtbar am unteren Rand, auch wenn der Inhalt länger ist */
+.dock { position: sticky; bottom: 0; z-index: 1; display: grid; gap: var(--s2); margin: 0 calc(-1 * var(--s3)) calc(-1 * (var(--s4) + var(--safe-b))); padding: var(--s2) var(--s3) calc(var(--s2) + var(--safe-b)); background: var(--bg); border-top: 1px solid var(--line); }
+.three { display: grid; grid-template-columns: auto 1fr 1fr; gap: var(--s2); }
+.three .btn { font-size: var(--t-sm); padding: var(--s1) var(--s2); white-space: nowrap; }
 .hint { background: var(--ok-soft); border-radius: var(--r-card); padding: var(--s3); display: grid; gap: var(--s2); }
 .hint .row { flex-wrap: wrap; }
+/* Mit Vorschlag etwas enger, damit das Gewicht über der Knopfleiste sichtbar bleibt */
+.workout.compact { --t-max: var(--t-big); gap: var(--s2); }
+.compact .step { height: var(--tap-lg); }
 .hint.plain { background: var(--card); }
 
 /* Verlauf */
@@ -276,6 +281,10 @@ dialog p { color: var(--text-2); margin-bottom: var(--s2); }
 .legend span::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--accent-fill); }
 .legend .madeup::before { background: var(--accent-soft); outline: 2px solid var(--accent); outline-offset: -2px; }
 .legend .missed::before { background: var(--bad); } .legend .open::before { background: var(--warn); }
+.cal .bike { position: relative; }
+.log-name.withic { display: flex; }
+.cal .bike::after { content: ""; position: absolute; left: 50%; bottom: 3px; width: 5px; height: 5px; margin-left: -2.5px; border-radius: 50%; background: var(--text); }
+.legend .bike::before { background: var(--text); }
 .legend .planned::before { background: none; outline: 2px solid var(--text-2); outline-offset: -2px; }
 
 /* Report */
@@ -293,5 +302,6 @@ dialog p { color: var(--text-2); margin-bottom: var(--s2); }
   .item { gap: var(--s2); }
   .day .mark { width: 32px; height: 32px; font-size: var(--t-sm); }
   .stepper.kg label { padding-left: 0; }
+  .three .btn { font-size: var(--t-xs); padding: var(--s1); }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before { transition: none !important; animation: none !important; } }
