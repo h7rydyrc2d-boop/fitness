@@ -2,8 +2,8 @@ import * as L from './logic.js';
 import * as db from './db.js';
 import { newKey, readActivity, unseal } from './garmin.js';
 
-// Steht unter «Mehr». Muss gleich sein wie in sw.js. Kleine Änderung: 16.0 → 16.1, grosse: 16.1 → 17.0
-const APP_VERSION = '16.0';
+// Steht unter «Mehr». Muss gleich sein wie in sw.js. Kleine Änderung: 16.1 → 16.2, grosse: 16.2 → 17.0
+const APP_VERSION = '16.1';
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const today = () => L.iso(new Date());
@@ -36,6 +36,7 @@ const ICONS = {
   more: '<path d="M4 7.500h9M18.500 7.500H20M4 16.500h1.500M11 16.500h9"/><circle cx="15.800" cy="7.500" r="2.700"/><circle cx="8.200" cy="16.500" r="2.700"/>',
   body: '<rect x="3" y="3.500" width="18" height="17" rx="5"/><path d="M7.500 11a5 5 0 0 1 9 0M12 11.500l1.800-2.500"/>',
   bike: '<circle cx="6" cy="16" r="3.700"/><circle cx="18" cy="16" r="3.700"/><path d="M6 16l3.500-7h5.500l3 7M9.500 9l3 7H6M8 6.500h3M15 9l-.8-3h2.600"/>',
+  box: '<path d="M12 2.500v4"/><rect x="7.500" y="6.500" width="9" height="14.500" rx="3.500"/><path d="M7.500 11h9"/>',
   heart: '<path d="M12 20C5.500 15.500 3.500 12 3.500 9a4.500 4.500 0 0 1 8.500-2 4.500 4.500 0 0 1 8.500 2c0 3-2 6.500-8.500 11z"/>',
   cal: '<rect x="3.500" y="5" width="17" height="15.500" rx="4"/><path d="M8 3v3.500M16 3v3.500M3.800 10.200h16.400"/>',
   timer: '<circle cx="12" cy="13.500" r="7.700"/><path d="M9.500 2.800h5M12 9.500v4"/>',
@@ -363,7 +364,7 @@ function calendar() {
 const dateBox = d => `<span class="date"><b>${Number(d.slice(8))}</b>${L.toDate(d).toLocaleDateString('de-CH', { month: 'short' }).replace('.', '').slice(0, 3)}</span>`;
 function historyView() {
   const t = today();
-  const list = [...sessions, ...meta.airbike.map(b => ({ ...b, bike: true }))].sort((a, b) => b.date.localeCompare(a.date) || (b.endedAt || 0) - (a.endedAt || 0));
+  const list = [...sessions, ...meta.airbike.map(b => ({ ...b, bike: true })), ...meta.boxing.map(b => ({ ...b, box: true }))].sort((a, b) => b.date.localeCompare(a.date) || (b.endedAt || 0) - (a.endedAt || 0));
   let month = '';
   return `<header class="row between"><h1>Verlauf</h1>${list.length ? `<button class="btn slim main" data-act="choosePast">${ic('plus')}Nachtragen</button>` : ''}</header>
   ${calendar()}
@@ -372,6 +373,8 @@ function historyView() {
     const top = m === month ? '' : `<h2 class="month">${m}</h2>`; month = m;
     if (s.bike) return `${top}<button class="card log air" data-act="editBike" data-id="${esc(s.id)}"><span class="row">${dateBox(s.date)}<span class="grow"><b class="log-name withic">${ic('bike')}Airbike</b><span class="small muted">${dayName(s.date)}${s.garmin?.avg ? ` · Ø Puls ${s.garmin.avg}` : ''}</span></span><span class="muted">${ic('next')}</span></span>
       <span class="stats">${stat(duration(s.seconds), 'Minuten')}${stat(km2(s), 'km')}${stat(one(L.bikeSpeed(s)), 'km/h')}</span></button>`;
+    if (s.box) return `${top}<button class="card log air" data-act="boxMenu" data-id="${esc(s.id)}"><span class="row">${dateBox(s.date)}<span class="grow"><b class="log-name withic">${ic('box')}Boxsack</b><span class="small muted">${dayName(s.date)}</span></span><span class="muted">${ic('next')}</span></span>
+      <span class="stats">${stat(duration(s.seconds), 'Minuten')}${stat(s.garmin?.avg ?? '–', 'Ø Puls')}${stat(s.garmin?.kcal ?? '–', 'kcal')}</span></button>`;
     if (s.status === 'missed') {
       const st = L.slotStatus({ date: s.plannedDate, dayId: s.dayId }, sessions, t);
       const fixed = st === 'done' || st === 'madeup';
@@ -451,12 +454,18 @@ let feed = [], feedText = '', feedAt = 0, feedBusy = false;
 const finished = id => { meta.garminDone = [...(meta.garminDone || []).filter(x => x !== id), id].slice(-100); };
 // Was noch eine Antwort braucht. Nur die letzte Woche, damit beim ersten Mal nicht alles auf einmal kommt.
 const waiting = () => (!garminOn() ? [] : feed.filter(a => !(meta.garminDone || []).includes(a.id) && dateOf(a) >= L.addDays(today(), -6)));
+// Der Boxsack braucht keine Eingabe, alle Werte kommen von der Uhr
+function addBox(a, laps) {
+  const garmin = L.mergeLaps(laps);
+  meta.boxing = meta.boxing.filter(b => !startsIn(b.garmin, a.laps)).concat({ id: L.uid(), date: dateOf(a), seconds: garmin.seconds, garmin }).sort((x, y) => x.date.localeCompare(y.date));
+}
 async function connect(a) {
   const s = sureGym(a);
   if (!s) return false;
-  const use = L.guessLaps(a.laps, s), part = k => a.laps.filter((l, i) => use[i] === k), gym = part('gym'), bike = part('bike'), before = [meta.airbike, meta.garminDone];
+  const use = L.guessLaps(a.laps, s), part = k => a.laps.filter((l, i) => use[i] === k), gym = part('gym'), bike = part('bike'), before = [meta.airbike, meta.garminDone, meta.boxing];
   const next = gym.length && !s.garmin ? L.addPulse(s, L.mergeLaps(gym), a.hr) : null;
   let open = bike.length > 0, changed = !!next;
+  if (part('box').length && !meta.boxing.some(b => startsIn(b.garmin, a.laps))) { addBox(a, part('box')); changed = true; }
   if (open) {
     const all = bikesOn(dateOf(a)), garmin = L.mergeLaps(bike);
     if (all.some(b => startsIn(b.garmin, a.laps))) open = false;
@@ -464,7 +473,7 @@ async function connect(a) {
   }
   if (!open) finished(a.id);
   if (open && !changed) return false;
-  if (!await safe(db.saveBoth(meta, next))) { [meta.airbike, meta.garminDone] = before; return false; }
+  if (!await safe(db.saveBoth(meta, next))) { [meta.airbike, meta.garminDone, meta.boxing] = before; return false; }
   if (next) sessions = sessions.filter(x => x.id !== s.id).concat(next);
   return changed;
 }
@@ -519,7 +528,7 @@ function garminView() {
   return `${header}
   <section class="card"><div><h3>${long(g.date)}</h3><p class="small muted">${timeOf(g.start)} Uhr · ${g.laps.length} ${g.laps.length === 1 ? 'Runde' : 'Runden'} gefunden</p></div>
     <div class="list">${g.laps.map((l, i) => `<div class="lap"><div><div class="row between"><b>Runde ${i + 1}</b><span class="muted">${duration(l.seconds)}</span></div><span class="small muted">${pulseText(l)}</span></div>
-      <label class="field"><select data-in="gLap" data-i="${i}" aria-label="Runde ${i + 1} verwenden für">${[['gym', 'Krafttraining'], ['bike', 'Airbike'], ['', 'Nicht verwenden']].map(([v, label]) => `<option value="${v}" ${v === g.use[i] ? 'selected' : ''}>${label}</option>`).join('')}</select></label></div>`).join('')}</div></section>
+      <label class="field"><select data-in="gLap" data-i="${i}" aria-label="Runde ${i + 1} verwenden für">${[['gym', 'Krafttraining'], ['bike', 'Airbike'], ['box', 'Boxsack'], ['', 'Nicht verwenden']].map(([v, label]) => `<option value="${v}" ${v === g.use[i] ? 'selected' : ''}>${label}</option>`).join('')}</select></label></div>`).join('')}</div></section>
   ${has('gym') ? `<section class="card">${head('home', 'Krafttraining')}${gym.length ? pick('gGym', gym.map(s => [s.id, title(s)]), g.gym) : '<p class="small warn">An diesem Tag ist kein Training erfasst. Beende oder trage es zuerst nach. Oder stelle die Runde auf «Nicht verwenden».</p>'}</section>` : ''}
   ${has('bike') ? `<section class="card">${head('bike', 'Airbike')}${bikes.length ? pick('gBike', [...bikes.map(b => [b.id, `Fahrt mit ${km2(b)} km in ${duration(b.seconds)}`]), ['', 'Neue Fahrt']], g.bike) : ''}
     ${g.bike ? '' : `<p class="small muted">Die Zeit kommt von der Uhr. Die Distanz steht auf dem Airbike.</p><label class="field">Distanz in ${g.unit === 'mi' ? 'Meilen' : 'Kilometern'}<input data-in="gDist" inputmode="decimal" maxlength="6" placeholder="z.B. 3.5" value="${esc(g.dist)}"></label>
@@ -536,6 +545,17 @@ const garminHelp = () => `<details ${feed.length ? '' : 'open'}><summary>So rich
   <li><b>Settings → Pages</b>: bei Source <b>GitHub Actions</b> wählen.</li>
   <li><b>Actions → Garmin und Webseite → Run workflow</b>. Nach etwa 2 Minuten hier auf «Jetzt prüfen» tippen.</li></ol>
   <button class="btn danger" data-act="makeKey">Neuen Daten-Schlüssel erstellen</button></details>`;
+function boxReport() {
+  const from = ui.range === 'all' ? '0000-01-01' : rangeStart(), own = meta.boxing.filter(b => b.date >= from);
+  charts.box = null;
+  if (!own.length) return '';
+  const pts = L.bikeWeeks(own, own[0].date, today()).map(w => ({ date: w.date, v: Math.round(w.v), label: `Woche vom ${short(w.date)}` }));
+  const all = L.mergeLaps(own.map(b => b.garmin || { start: 0, seconds: b.seconds }));
+  charts.box = { pts, unit: 'Min' };
+  return `<section class="card">${head('box', 'Boxsack')}${figure(pts[pts.length - 1], 'Min', 'box')}${chart(pts, 'Boxsack Minuten pro Woche', 'box', true)}
+    <p class="small muted">Wie viele Minuten du pro Woche geboxt hast.</p>
+    <div class="tiles">${tile(own.length, own.length === 1 ? 'Einheit' : 'Einheiten')}${tile(totalTime(all.seconds), 'Zeit total')}${tile(all.avg ?? '–', 'Ø Puls')}${tile(all.kcal ? big(all.kcal) : '–', 'kcal total')}</div></section>`;
+}
 function pulseReport() {
   const own = L.trained(sessions).filter(s => s.garmin?.avg && s.date >= rangeStart());
   charts.hr = null;
@@ -623,6 +643,7 @@ function reportView() {
   ${ui.ex ? exerciseReport(seg) : ''}
   ${pulseReport()}
   ${bikeReport(seg)}
+  ${boxReport()}
   ${bodyReport()}
   <section class="card">${head('history', 'Woche für Woche')}${weeks.length ? `<div class="list">${weeks.map(w => `<div class="week-row"><div class="row between"><b>Woche vom ${short(w.week)}</b>${w.up ? upTag(`${w.up} gesteigert`) : ''}</div>
     ${w.compared ? `<div class="meter"><i style="width:${w.kept / w.compared * 100}%"></i></div>` : ''}<span class="small muted">${w.compared ? `${w.kept} von ${w.compared} Übungen gesteigert oder gehalten` : 'Noch kein Vergleich möglich'}</span></div>`).join('')}</div>` : '<p class="muted">Nach deinem ersten Training steht hier, wie die Woche lief.</p>'}</section>`;
@@ -735,7 +756,7 @@ async function checkVersion() {
 
 async function exportData() {
   const t = today();
-  const data = JSON.stringify({ app: 'fitness-tracker', version: 1, exportedAt: new Date().toISOString(), startDate: meta.startDate, plan: meta.plan, planVersion: meta.planVersion, schedule: meta.schedule, settings: meta.settings, bodyweights: meta.bodyweights, airbike: meta.airbike, sessions }, null, 1);
+  const data = JSON.stringify({ app: 'fitness-tracker', version: 1, exportedAt: new Date().toISOString(), startDate: meta.startDate, plan: meta.plan, planVersion: meta.planVersion, schedule: meta.schedule, settings: meta.settings, bodyweights: meta.bodyweights, airbike: meta.airbike, boxing: meta.boxing, sessions }, null, 1);
   const file = new File([data], `fitness-sicherung-${t}.json`, { type: 'application/json' });
   let shared = false;
   if (isIOS && navigator.canShare?.({ files: [file] })) {
@@ -910,6 +931,12 @@ const acts = {
     if (!await saveMeta()) { meta.airbike = before; return; }
     go(ui.from); toast(`${km2(b)} km eingetragen.`);
   },
+  async boxMenu(d) {
+    const b = meta.boxing.find(x => x.id === d.id);
+    if (await sheet('Boxsack', `${long(b.date)}, ${duration(b.seconds)} Minuten.${b.garmin ? ` ${pulseText(b.garmin)}.` : ''}`, [['del', 'Eintrag löschen', 'danger']], 'Schliessen') !== 'del') return;
+    meta.boxing = meta.boxing.filter(x => x !== b);
+    if (await saveMeta()) { render(); toast('Gelöscht.'); }
+  },
   async deleteBike() {
     if (await sheet('Fahrt löschen?', `Airbike vom ${long(ui.draft.date)} wird endgültig gelöscht.`, [['ok', 'Löschen', 'danger']]) !== 'ok') return;
     meta.airbike = meta.airbike.filter(b => b.id !== ui.draft.id);
@@ -928,11 +955,11 @@ const acts = {
   pickGarmin: () => $('#gfile').click(),
   gUnit: d => { ui.garmin.unit = d.v; render(); },
   async saveGarmin() {
-    const g = ui.garmin, laps = k => g.laps.filter((l, i) => g.use[i] === k), gymLaps = laps('gym'), bikeLaps = laps('bike');
-    if (!gymLaps.length && !bikeLaps.length) return toast('Wähle mindestens eine Runde aus.', true);
+    const g = ui.garmin, laps = k => g.laps.filter((l, i) => g.use[i] === k), gymLaps = laps('gym'), bikeLaps = laps('bike'), boxLaps = laps('box');
+    if (!gymLaps.length && !bikeLaps.length && !boxLaps.length) return toast('Wähle mindestens eine Runde aus.', true);
     const s = gymLaps.length && sessions.find(x => x.id === g.gym);
     if (gymLaps.length && !s) return toast('An diesem Tag ist kein Training erfasst.', true);
-    const before = meta.airbike, doneBefore = meta.garminDone;
+    const before = meta.airbike, doneBefore = meta.garminDone, boxBefore = meta.boxing;
     if (bikeLaps.length) {
       const garmin = L.mergeLaps(bikeLaps), dist = parse(g.dist);
       const b = g.bike ? { ...before.find(x => x.id === g.bike), garmin } : { id: L.uid(), date: g.date, seconds: garmin.seconds, dist, unit: g.unit, garmin };
@@ -940,10 +967,11 @@ const acts = {
       if (L.bikeSpeed(b) > 150) return toast(`Das wären ${Math.round(L.bikeSpeed(b))} km/h. Bitte die Distanz prüfen.`, true);
       meta.airbike = before.filter(x => x.id !== b.id).concat(b).sort((x, y) => x.date.localeCompare(y.date));
     }
+    if (boxLaps.length) addBox(g, boxLaps);
     if (g.id) finished(g.id);
     const next = s && L.addPulse(s, L.mergeLaps(gymLaps), g.hr);
     // Beides zusammen speichern, damit nie nur die Hälfte ankommt
-    if (!await safe(db.saveBoth(meta, next))) { meta.airbike = before; meta.garminDone = doneBefore; return; }
+    if (!await safe(db.saveBoth(meta, next))) { meta.airbike = before; meta.garminDone = doneBefore; meta.boxing = boxBefore; return; }
     if (next) sessions = sessions.filter(x => x.id !== next.id).concat(next);
     go('history', { garmin: null }); toast('Garmin-Daten übernommen.');
   },
@@ -1122,6 +1150,7 @@ async function init() {
     meta = d.meta || { plan: L.defaultPlan(), planVersion: L.PLAN_VERSION, schedule: L.defaultSchedule(t), settings: { rest: 90, timer: true, sound: true }, startDate: t, lastBackup: null };
     meta.bodyweights ||= [];
     meta.airbike ||= [];
+    meta.boxing ||= [];
     // Ältere Daten um die Felder für die Steigerung ergänzen. Trainings bleiben unverändert.
     const upgraded = [L.upgradePlan(meta.plan), L.updatePlan(meta), !meta.settings.weights].some(Boolean);
     meta.settings.weights = L.cleanWeights(meta.settings.weights);
