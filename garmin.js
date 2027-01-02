@@ -1,4 +1,4 @@
-// Liest eine Trainingsdatei von Garmin (FIT, auch als ZIP). Alles passiert auf dem Gerät, nichts wird verschickt.
+// Liest eine Trainingsdatei von Garmin (FIT, auch als ZIP) und ver- und entschlüsselt die Daten von GitHub.
 // Ergebnis: { start, laps: [{ start, end, seconds, avg, max, kcal }], hr: [[Zeit, Puls], …] }, Zeiten in Millisekunden.
 
 const EPOCH = 631065600; // Garmin zählt Sekunden ab dem 31.12.1989
@@ -6,12 +6,23 @@ const MAX = 30e6;
 const fail = text => { throw new Error(text); };
 const UNREADABLE = 'Diese Garmin-Datei kann ich nicht lesen.';
 
-// Text aus der Zwischenablage (Base64) in Bytes umwandeln
-export function fromText(text) {
-  const t = String(text || '').replace(/\s+/g, '');
-  if (t.length < 40 || t.length > MAX || !/^[A-Za-z0-9+/]+=*$/.test(t)) fail('In der Zwischenablage sind keine Garmin-Daten. Starte zuerst den Kurzbefehl.');
-  let raw; try { raw = atob(t); } catch { fail(UNREADABLE); }
-  return Uint8Array.from(raw, c => c.charCodeAt(0));
+// ---------- Verschlüsselung ----------
+// AES-256-GCM. Der Daten-Schlüssel entsteht in der App und liegt sonst nur als Secret auf GitHub.
+// Aufbau der Datei: 12 Byte Zufall, dann die gepackten und verschlüsselten Daten.
+export const newKey = () => btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))));
+const aes = (key, use) => crypto.subtle.importKey('raw', Uint8Array.from(atob(key.trim()), c => c.charCodeAt(0)), 'AES-GCM', false, [use]);
+const pipe = async (data, stream) => new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(stream)).arrayBuffer());
+export async function seal(key, obj) {
+  const k = await aes(key, 'encrypt'); // ein falsch kopierter Schlüssel fällt hier auf
+  if (k.algorithm.length !== 256) fail('Der Daten-Schlüssel ist zu kurz.');
+  const iv = crypto.getRandomValues(new Uint8Array(12)), plain = await pipe(new TextEncoder().encode(JSON.stringify(obj)), new CompressionStream('gzip'));
+  const body = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, k, plain)), out = new Uint8Array(12 + body.length);
+  out.set(iv); out.set(body, 12);
+  return out;
+}
+export async function unseal(key, bytes) {
+  const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: bytes.subarray(0, 12) }, await aes(key, 'decrypt'), bytes.subarray(12));
+  return JSON.parse(new TextDecoder().decode(await pipe(plain, new DecompressionStream('gzip'))));
 }
 
 export async function readActivity(bytes) {

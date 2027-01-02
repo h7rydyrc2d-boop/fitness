@@ -1,9 +1,9 @@
 import * as L from './logic.js';
 import * as db from './db.js';
-import { fromText, readActivity } from './garmin.js';
+import { newKey, readActivity, unseal } from './garmin.js';
 
-// Steht unter «Mehr». Muss gleich sein wie in sw.js. Kleine Änderung: 15.0 → 15.1, grosse: 15.1 → 16.0
-const APP_VERSION = '15.0';
+// Steht unter «Mehr». Muss gleich sein wie in sw.js. Kleine Änderung: 16.0 → 16.1, grosse: 16.1 → 17.0
+const APP_VERSION = '16.0';
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const today = () => L.iso(new Date());
@@ -193,7 +193,7 @@ function homeView() {
     : `<button class="btn main" data-act="start" data-day="${next.dayId}">${ic('play')}Jetzt starten</button>`}</section></div>` : ''}
   <div class="rounds">${!active && next && isToday ? roundBtn('moon', 'Verschlafen', `data-act="miss" data-day="${next.dayId}" data-slot="${t}"`) : ''}${!active && next ? roundBtn('swap', isToday ? 'Anderes Training' : 'Anderes', 'data-act="choose"') : ''}${!active && planDay('extra') ? roundBtn('plus', 'Spontanes Training', 'data-act="startExtra"') : ''}${roundBtn('bike', 'Airbike eintragen', 'data-act="newBike"')}</div>
   ${(active || isToday) && !bwOn(t) ? `<section class="card">${head('body', 'Körpergewicht')}${bwForm('home', 'Heute')}</section>` : ''}
-  ${meta.settings.garmin && !active && [...gymOn(t), ...bikesOn(t)].some(x => !x.garmin) ? `<section class="card">${head('heart', 'Puls von heute')}<p class="small muted">Hol die Daten von deiner Uhr und verbinde sie mit deinem Training.</p><button class="btn tonal" data-act="openGarmin">Daten von Garmin holen</button></section>` : ''}
+  ${active ? '' : waitingCards()}
   ${missedToday && !active ? `<section class="card"><h3>${esc(planDay(missedToday.dayId).name)} von heute</h3><p class="small muted">Als verschlafen eingetragen. Du kannst es heute noch machen oder an einem anderen Tag nachholen.</p>
     <div class="row"><button class="btn slim grow" data-act="start" data-day="${missedToday.dayId}" data-slot="${t}">Doch trainieren</button><button class="btn slim grow" data-act="unmiss" data-day="${missedToday.dayId}" data-slot="${t}">Rückgängig</button></div></section>` : ''}
   ${!active ? old.map(s => `<section class="card"><div class="row"><span class="mark ${s.st === 'missed' ? 'bad' : 'warn'}">${ic(s.st === 'missed' ? 'x' : 'ask')}</span><h3 class="grow">${esc(planDay(s.dayId).name)} von ${dayName(s.date)} ${s.st === 'missed' ? 'nachholen?' : 'ist noch offen'}</h3></div>
@@ -313,7 +313,7 @@ async function finishWorkout() {
   s.endedAt = Math.max(a.startedAt, ...a.entries.flatMap(e => e.sets.map(x => x.at || 0)));
   if (!await safe(db.finish(s))) return;
   sessions = sessions.concat(s); active = null;
-  go('summary', { id: s.id });
+  go('summary', { id: s.id }); syncGarmin();
 }
 
 // ---------- Zusammenfassung ----------
@@ -431,32 +431,89 @@ function bikeView() {
 }
 
 // ---------- Garmin ----------
-const SHORTCUT = 'Garmin holen';
+// GitHub holt die Trainings nach Zeitplan und legt sie verschlüsselt neben die App (garmin/abruf.mjs).
+// Die App liest sie beim Öffnen und verbindet, was eindeutig ist. Den Rest fragt sie auf «Heute».
 const timeOf = ms => { const d = new Date(ms); return `${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`; };
 const pulseText = g => [g.avg && `Ø Puls ${g.avg}`, g.max && `höchster ${g.max}`, g.kcal && `${g.kcal} kcal`].filter(Boolean).join(' · ') || 'Kein Puls aufgezeichnet';
-const pulseLine = g => `<span class="withic pulse">${ic('heart')}<span>${pulseText(g)}</span></span>`;
 const pulseStats = g => `<div class="stats">${stat(g.avg ?? '–', 'Ø Puls')}${stat(g.max ?? '–', 'höchster Puls')}${stat(g.kcal ?? '–', 'kcal')}</div>`;
-// Karte bei einem Training oder einer Fahrt: Werte zeigen oder holen
-const garminCard = x => (!x.garmin && !meta.settings.garmin ? '' : `<section class="card">${head('heart', 'Garmin')}${x.garmin ? pulseStats(x.garmin) : '<p class="small muted">Noch kein Puls von deiner Uhr.</p>'}
-  ${meta.settings.garmin ? `<button class="btn tonal" data-act="openGarmin">${x.garmin ? 'Neu einlesen' : 'Daten von Garmin holen'}</button>` : ''}</section>`);
+const garminOn = () => meta.settings.garmin && meta.garminKey;
+// Karte bei einem Training oder einer Fahrt
+const garminCard = x => (!x.garmin && !meta.settings.garmin ? '' : `<section class="card">${head('heart', 'Garmin')}${x.garmin ? pulseStats(x.garmin)
+  : `<p class="small muted">${garminOn() ? 'Noch kein Puls von deiner Uhr. Er kommt von selbst, meistens 10 bis 30 Minuten nachdem die Uhr synchronisiert hat.' : 'Noch kein Puls von deiner Uhr.'}</p>`}</section>`);
 const gymOn = d => sessions.filter(s => s.status === 'done' && s.date === d);
 const bikesOn = d => meta.airbike.filter(b => b.date === d);
-async function loadGarmin(read) {
-  let a;
-  try { a = await readActivity(await read()); } catch (e) { return toast(e.message, true); }
-  const date = L.iso(new Date(a.start)), gym = gymOn(date), bikes = bikesOn(date);
-  const near = gym.find(s => s.startedAt && s.startedAt < a.laps[a.laps.length - 1].end && (s.endedAt || 0) > a.start) || gym.find(s => !s.garmin) || gym[0];
-  Object.assign(ui, { garmin: { ...a, date, use: L.guessLaps(a.laps, near), gym: near?.id || '', bike: (bikes.find(b => !b.garmin) || bikes[0])?.id || '', dist: '', unit: meta.airbike[meta.airbike.length - 1]?.unit || 'mi' } });
+const dateOf = a => L.iso(new Date(a.start));
+const startsIn = (g, laps) => g && laps.some(l => l.start === g.start);
+// Das Training, dessen Sätze während dieser Aktivität gespeichert wurden
+const sureGym = a => gymOn(dateOf(a)).find(s => startsIn(s.garmin, a.laps) || s.entries.some(e => L.doneSets(e).some(x => x.at && a.laps.some(l => x.at >= l.start && x.at <= l.end))));
+
+let feed = [], feedText = '', feedAt = 0, feedBusy = false;
+const finished = id => { meta.garminDone = [...(meta.garminDone || []).filter(x => x !== id), id].slice(-100); };
+// Was noch eine Antwort braucht. Nur die letzte Woche, damit beim ersten Mal nicht alles auf einmal kommt.
+const waiting = () => (!garminOn() ? [] : feed.filter(a => !(meta.garminDone || []).includes(a.id) && dateOf(a) >= L.addDays(today(), -6)));
+async function connect(a) {
+  const s = sureGym(a);
+  if (!s) return false;
+  const use = L.guessLaps(a.laps, s), part = k => a.laps.filter((l, i) => use[i] === k), gym = part('gym'), bike = part('bike'), before = [meta.airbike, meta.garminDone];
+  const next = gym.length && !s.garmin ? L.addPulse(s, L.mergeLaps(gym), a.hr) : null;
+  let open = bike.length > 0, changed = !!next;
+  if (open) {
+    const all = bikesOn(dateOf(a)), garmin = L.mergeLaps(bike);
+    if (all.some(b => startsIn(b.garmin, a.laps))) open = false;
+    else if (all.length === 1 && !all[0].garmin) { meta.airbike = meta.airbike.map(b => (b === all[0] ? { ...b, garmin } : b)); open = false; changed = true; }
+  }
+  if (!open) finished(a.id);
+  if (open && !changed) return false;
+  if (!await safe(db.saveBoth(meta, next))) { [meta.airbike, meta.garminDone] = before; return false; }
+  if (next) sessions = sessions.filter(x => x.id !== s.id).concat(next);
+  return changed;
+}
+async function syncGarmin(ask) {
+  if (!garminOn() || active || feedBusy || (!ask && Date.now() - feedAt < 60000)) return;
+  feedBusy = true; feedAt = Date.now();
+  const before = JSON.stringify([feedText, waiting().map(a => a.id)]); let n = 0;
+  try {
+    const r = await fetch(`daten/garmin.bin?t=${Date.now()}`, { cache: 'no-store' });
+    if (r.status === 404) feedText = 'Auf GitHub liegen noch keine Garmin-Daten.';
+    else if (!r.ok) feedText = 'GitHub antwortet gerade nicht. Versuche es später nochmals.';
+    else {
+      const bytes = new Uint8Array(await r.arrayBuffer());
+      let d = null; try { d = await unseal(meta.garminKey, bytes); } catch { feedText = 'Der Daten-Schlüssel passt nicht. Kopiere ihn nochmals und ersetze APP_DATA_KEY auf GitHub.'; }
+      if (d) {
+        feed = d.activities.map(a => ({ ...a, hr: Array.from({ length: a.hr.length / 2 }, (_, i) => [a.start + a.hr[2 * i] * 1000, a.hr[2 * i + 1]]) }));
+        const at = new Date(d.checked);
+        feedText = d.error === 401 ? 'Dein Garmin-Schlüssel ist ungültig oder abgelaufen. Erstelle einen neuen und ersetze GARMIN_API_KEY auf GitHub.'
+          : d.error ? `Garmin hat den letzten Abruf abgelehnt (${esc(d.error)}). GitHub versucht es weiter.` : `Verbunden. Daten vom ${short(L.iso(at))} um ${timeOf(d.checked)} Uhr, ${feed.length} ${feed.length === 1 ? 'Training' : 'Trainings'}.`;
+        for (const a of feed) if (!active && !(meta.garminDone || []).includes(a.id) && await connect(a)) n++;
+      }
+    }
+  } catch { feedText = 'Ohne Internet kann ich keine Garmin-Daten holen.'; }
+  feedBusy = false;
+  const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '');
+  if (!typing && !$('#sheet').open && (['home', 'history', 'report', 'summary'].includes(ui.view) || (ui.view === 'garmin' && !ui.garmin)) && (n || ask || before !== JSON.stringify([feedText, waiting().map(a => a.id)]))) render();
+  if (n) toast(n === 1 ? 'Puls von Garmin verbunden.' : `Puls von Garmin bei ${n} Trainings verbunden.`);
+  else if (ask) toast(waiting().length ? 'Neues Garmin-Training gefunden.' : 'Nichts Neues.');
+}
+const draftOf = a => {
+  const date = dateOf(a), gym = gymOn(date), bikes = bikesOn(date), near = sureGym(a) || gym.find(s => !s.garmin) || gym[0];
+  return { ...a, date, use: L.guessLaps(a.laps, near), gym: near?.id || '', bike: (bikes.find(b => !b.garmin) || bikes[0])?.id || '', dist: '', unit: meta.airbike[meta.airbike.length - 1]?.unit || 'mi' };
+};
+async function loadGarmin(file) {
+  try { ui.garmin = draftOf(await readActivity(new Uint8Array(await file.arrayBuffer()))); } catch (e) { return toast(e.message, true); }
   render(); scrollTo(0, 0);
 }
+const waitingCards = () => waiting().map(a => {
+  const s = sureGym(a), missing = L.guessLaps(a.laps, s).includes('bike');
+  return `<section class="card">${head('heart', 'Neu von Garmin')}<p class="small muted">${dayName(dateOf(a))}, ${timeOf(a.start)} Uhr · ${a.laps.length} ${a.laps.length === 1 ? 'Runde' : 'Runden'}. ${s && missing ? 'Der Puls vom Krafttraining ist verbunden. Es fehlt noch die Distanz vom Airbike.' : 'Wozu gehört dieses Training?'}</p>
+    <div class="row"><button class="btn slim main grow" data-act="openWaiting" data-id="${esc(a.id)}">${s && missing ? 'Distanz eintragen' : 'Zuordnen'}</button><button class="btn slim" data-act="dropWaiting" data-id="${esc(a.id)}">Nicht nötig</button></div></section>`; }).join('');
 function garminView() {
   const g = ui.garmin;
-  const header = `<header class="row"><button class="icon" data-act="tab" data-v="${ui.from}" aria-label="Zurück">${ic('back')}</button><h2 class="grow">Garmin-Daten</h2></header>`;
+  const header = `<header class="row"><button class="icon" data-act="tab" data-v="${ui.from}" aria-label="Zurück">${ic('back')}</button><h2 class="grow">Garmin${g ? '-Daten' : ''}</h2></header>`;
   if (!g) return `${header}
-    <section class="card">${isIOS ? `<p class="small muted">Der Kurzbefehl holt dein neustes Training. Komm danach hierher zurück und tippe auf «Einfügen».</p><button class="btn main" data-act="runShortcut">1. Von Garmin holen</button><button class="btn tonal" data-act="pasteGarmin">2. Einfügen</button>`
-      : '<p class="small muted">Wähle die Datei, die du in Garmin Connect mit «Original exportieren» geladen hast.</p>'}
-      <button class="btn ${isIOS ? '' : 'main'}" data-act="pickGarmin">Datei wählen</button><input type="file" id="gfile" hidden></section>
-    ${isIOS ? `<section class="card">${garminHelp()}</section>` : ''}`;
+    ${meta.garminKey ? `<section class="card">${head('heart', 'Automatik')}<p class="small">${feedText || 'Ich prüfe, ob Daten da sind …'}</p><button class="btn tonal" data-act="checkGarmin">Jetzt prüfen</button></section>
+    <section class="card">${garminHelp()}</section>`
+    : `<section class="card">${head('heart', 'Automatik')}<p class="small muted">GitHub holt deine Trainings etwa alle 10 Minuten bei Garmin und verschlüsselt sie. Nur diese App kann sie lesen. Dafür erstellt sie einen Daten-Schlüssel.</p><button class="btn main" data-act="makeKey">Automatik einrichten</button></section>`}
+    <section class="card"><h3>Von Hand</h3><p class="small muted">Oder lies eine Datei ein, die du in Garmin Connect mit «Original exportieren» geladen hast.</p><button class="btn" data-act="pickGarmin">Datei wählen</button><input type="file" id="gfile" hidden></section>`;
   const gym = gymOn(g.date), bikes = bikesOn(g.date), has = k => g.use.includes(k);
   const pick = (name, list, val) => `<label class="field">Gehört zu<select data-in="${name}">${list.map(([v, label]) => `<option value="${v}" ${v === val ? 'selected' : ''}>${esc(label)}</option>`).join('')}</select></label>`;
   return `${header}
@@ -469,20 +526,16 @@ function garminView() {
       <div class="seg">${[['mi', 'Meilen'], ['km', 'Kilometer']].map(([v, label]) => `<button data-act="gUnit" data-v="${v}" aria-pressed="${v === g.unit}">${label}</button>`).join('')}</div>`}</section>` : ''}
   <button class="btn main stick" data-act="saveGarmin">Übernehmen</button>`;
 }
-// Schritte für den Kurzbefehl, mit Knöpfen zum Kopieren der Adressen
-const API = 'https://personal.connectapi.garmin.com/';
-const COPY = { name: SHORTCUT, token: `${API}personalapitoken-service/personal-api/personal-api-key/token`, list: `${API}activitylist-service/activities/search/activities?limit=1`, file: `${API}download-service/files/activity/` };
+const SECRETS = { garmin: 'GARMIN_API_KEY', data: 'APP_DATA_KEY' };
 const copyBtn = (k, label) => `<button class="btn slim" data-act="copy" data-k="${k}">${label}</button>`;
-const garminHelp = () => `<details><summary>Kurzbefehl einrichten (einmalig)</summary><ol class="steps">
-  <li>Öffne <b>connect.garmin.com/app/settings/personalApiToken</b>, melde dich an und erstelle mit <b>Create Key</b> deinen Schlüssel. Er wird nur einmal angezeigt. Behandle ihn wie ein Passwort.</li>
-  <li>Öffne auf dem iPhone die App <b>Kurzbefehle</b>, tippe auf <b>+</b> und nenne den Kurzbefehl genau so: <b>${SHORTCUT}</b>${copyBtn('name', 'Namen kopieren')}</li>
-  <li>Aktion <b>Text</b>: Füge deinen Schlüssel ein.</li>
-  <li>Aktion <b>Inhalte von URL abrufen</b> mit Adresse 1. Methode <b>POST</b>. Header: links <b>Authorization</b>, rechts <b>ApiKey</b>, ein Leerschlag und die Variable <b>Text</b>.${copyBtn('token', 'Adresse 1 kopieren')}</li>
-  <li>Aktion <b>Variable setzen</b>: Name <b>Token</b>.</li>
-  <li>Aktion <b>Inhalte von URL abrufen</b> mit Adresse 2. Methode <b>GET</b>. Header: links <b>Authorization</b>, rechts <b>Bearer</b>, ein Leerschlag und die Variable <b>Token</b>.${copyBtn('list', 'Adresse 2 kopieren')}</li>
-  <li>Aktion <b>Wörterbuchwert abrufen</b>: Wert für den Schlüssel <b>activityId</b>.</li>
-  <li>Aktion <b>Inhalte von URL abrufen</b> mit Adresse 3, direkt dahinter die Variable <b>Wörterbuchwert</b>. Methode und Header wie in Schritt 6.${copyBtn('file', 'Adresse 3 kopieren')}</li>
-  <li>Aktion <b>Base64-codieren</b>, danach Aktion <b>In Zwischenablage kopieren</b>.</li></ol></details>`;
+const garminHelp = () => `<details ${feed.length ? '' : 'open'}><summary>So richtest du es ein (einmalig)</summary><ol class="steps">
+  <li>Erstelle auf <b>connect.garmin.com/app/settings/personalApiToken</b> mit <b>Create Key</b> einen Schlüssel und kopiere ihn. Er wird nur einmal angezeigt.</li>
+  <li>Öffne in Safari dein Projekt auf GitHub: <b>Settings → Secrets and variables → Actions → New repository secret</b>.</li>
+  <li>Erstes Secret: bei Name <b>${SECRETS.garmin}</b>, bei Secret der Garmin-Schlüssel.<span class="keys">${copyBtn('garmin', 'Name kopieren')}</span></li>
+  <li>Zweites Secret: bei Name <b>${SECRETS.data}</b>, bei Secret der Daten-Schlüssel aus dieser App.<span class="keys">${copyBtn('data', 'Name kopieren')}${copyBtn('key', 'Daten-Schlüssel kopieren')}</span></li>
+  <li><b>Settings → Pages</b>: bei Source <b>GitHub Actions</b> wählen.</li>
+  <li><b>Actions → Garmin und Webseite → Run workflow</b>. Nach etwa 2 Minuten hier auf «Jetzt prüfen» tippen.</li></ol>
+  <button class="btn danger" data-act="makeKey">Neuen Daten-Schlüssel erstellen</button></details>`;
 function pulseReport() {
   const own = L.trained(sessions).filter(s => s.garmin?.avg && s.date >= rangeStart());
   charts.hr = null;
@@ -665,7 +718,7 @@ function moreView() {
     <label class="field">Kabel und Maschine: Schritt pro Seite (kg)<input data-in="wNum" data-k="cable" inputmode="decimal" value="${kg(w.cable)}"></label>
     <label class="check">Kabel als Total beider Seiten erfassen<input type="checkbox" data-in="wTotal" ${w.cableTotal ? 'checked' : ''}></label></section>
   <section class="card">${head('heart', 'Garmin-Uhr')}<label class="check">Garmin-Daten verwenden<input type="checkbox" data-in="garminOn" ${s.garmin ? 'checked' : ''}></label>
-    <p class="small muted">Verbindet Puls und Kalorien deiner Uhr mit Training und Airbike. Die Daten bleiben auf diesem Gerät.</p>${s.garmin ? '<button class="btn tonal" data-act="openGarmin">Daten von Garmin holen</button>' : ''}</section>
+    <p class="small muted">Verbindet Puls und Kalorien deiner Uhr mit Training und Airbike. </p>${s.garmin ? `<button class="btn tonal" data-act="openGarmin">${meta.garminKey ? 'Stand und Einstellungen' : 'Verbindung einrichten'}</button>` : ''}</section>
   <section class="card">${head('save', 'Deine Daten')}<p class="small muted">Alles liegt nur auf diesem Gerät. Sichere es ab und zu, zum Beispiel in iCloud Drive. ${meta.lastBackup ? `Letzte Sicherung: ${long(meta.lastBackup)}.` : 'Du hast noch keine Sicherung.'}</p>
     <button class="btn main" data-act="export">Daten sichern</button><button class="btn" data-act="import">Sicherung einlesen</button><input type="file" id="file" accept=".json,application/json" hidden></section>
   <section class="card"><div class="row between"><h2>Version</h2><b>${APP_VERSION}</b></div><p class="small muted" id="newest">${newestText}</p></section>`;
@@ -703,6 +756,7 @@ async function importData(file) {
   if (await sheet('Sicherung einlesen?', `Die Datei enthält ${n} ${n === 1 ? 'Eintrag' : 'Einträge'}. Alles, was jetzt in der App steht (${sessions.length}${active ? ' und das laufende Training' : ''}), wird ersetzt.`, [['ok', 'Ersetzen', 'danger']]) !== 'ok') return;
   const { sessions: list, ...m } = b;
   m.lastBackup = null;
+  Object.assign(m, { garminKey: meta.garminKey, garminDone: meta.garminDone }); // steht nicht in der Sicherung, gehört zu diesem Gerät
   L.updatePlan(m);
   if (!await safe(db.replaceAll(m, list))) return;
   meta = m; sessions = list; active = null; go('home'); toast('Sicherung eingelesen.');
@@ -861,13 +915,16 @@ const acts = {
     meta.airbike = meta.airbike.filter(b => b.id !== ui.draft.id);
     if (await saveMeta()) { go('history'); toast('Gelöscht.'); }
   },
-  openGarmin: () => go('garmin', { from: ui.view === 'more' ? 'more' : ['edit', 'bike'].includes(ui.view) ? 'history' : 'home', garmin: null }),
-  runShortcut: () => { location.href = `shortcuts://run-shortcut?name=${encodeURIComponent(SHORTCUT)}`; },
-  pasteGarmin: () => loadGarmin(async () => {
-    let text; try { text = await navigator.clipboard.readText(); } catch { throw new Error('Einfügen wurde nicht erlaubt. Tippe nochmals und dann auf «Einsetzen».'); }
-    return fromText(text);
-  }),
-  async copy(d) { try { await navigator.clipboard.writeText(COPY[d.k]); toast('Kopiert.'); } catch { toast('Kopieren hat nicht geklappt.', true); } },
+  openGarmin: () => { go('garmin', { from: 'more', garmin: null }); syncGarmin(); },
+  checkGarmin: () => syncGarmin(true),
+  openWaiting(d) { const a = feed.find(x => String(x.id) === d.id); if (a) go('garmin', { from: 'home', garmin: draftOf(a) }); },
+  async dropWaiting(d) { const a = feed.find(x => String(x.id) === d.id); if (a) finished(a.id); await saveMeta(); render(); },
+  async makeKey() {
+    if (meta.garminKey && await sheet('Neuen Daten-Schlüssel erstellen?', 'Der bisherige gilt dann nicht mehr. Du musst APP_DATA_KEY auf GitHub ersetzen.', [['ok', 'Ja, neuen erstellen', 'danger']]) !== 'ok') return;
+    meta.garminKey = newKey(); feed = []; feedText = ''; feedAt = 0;
+    if (await saveMeta()) { render(); toast('Daten-Schlüssel erstellt.'); }
+  },
+  async copy(d) { try { await navigator.clipboard.writeText(d.k === 'key' ? meta.garminKey : SECRETS[d.k]); toast('Kopiert.'); } catch { toast('Kopieren hat nicht geklappt.', true); } },
   pickGarmin: () => $('#gfile').click(),
   gUnit: d => { ui.garmin.unit = d.v; render(); },
   async saveGarmin() {
@@ -875,7 +932,7 @@ const acts = {
     if (!gymLaps.length && !bikeLaps.length) return toast('Wähle mindestens eine Runde aus.', true);
     const s = gymLaps.length && sessions.find(x => x.id === g.gym);
     if (gymLaps.length && !s) return toast('An diesem Tag ist kein Training erfasst.', true);
-    const before = meta.airbike;
+    const before = meta.airbike, doneBefore = meta.garminDone;
     if (bikeLaps.length) {
       const garmin = L.mergeLaps(bikeLaps), dist = parse(g.dist);
       const b = g.bike ? { ...before.find(x => x.id === g.bike), garmin } : { id: L.uid(), date: g.date, seconds: garmin.seconds, dist, unit: g.unit, garmin };
@@ -883,9 +940,10 @@ const acts = {
       if (L.bikeSpeed(b) > 150) return toast(`Das wären ${Math.round(L.bikeSpeed(b))} km/h. Bitte die Distanz prüfen.`, true);
       meta.airbike = before.filter(x => x.id !== b.id).concat(b).sort((x, y) => x.date.localeCompare(y.date));
     }
+    if (g.id) finished(g.id);
     const next = s && L.addPulse(s, L.mergeLaps(gymLaps), g.hr);
     // Beides zusammen speichern, damit nie nur die Hälfte ankommt
-    if (!await safe(db.saveBoth(meta, next))) { meta.airbike = before; return; }
+    if (!await safe(db.saveBoth(meta, next))) { meta.airbike = before; meta.garminDone = doneBefore; return; }
     if (next) sessions = sessions.filter(x => x.id !== next.id).concat(next);
     go('history', { garmin: null }); toast('Garmin-Daten übernommen.');
   },
@@ -1001,7 +1059,7 @@ const commit = {
   gLap: (v, d) => { ui.garmin.use[d.i] = v; render(); },
   gGym: v => { ui.garmin.gym = v; },
   gBike: v => { ui.garmin.bike = v; render(); },
-  garminOn: async (v, d, el) => { meta.settings.garmin = el.checked; await saveMeta(); render(); },
+  garminOn: async (v, d, el) => { meta.settings.garmin = el.checked; await saveMeta(); render(); syncGarmin(); },
   timerOn: (v, d, el) => { meta.settings.timer = el.checked; saveMeta(); },
   wKh(v, d, el) {
     const list = v.trim().split(/[\s;]+/).map(t => parse(t.replace(/,$/, '')));
@@ -1042,7 +1100,7 @@ document.addEventListener('input', ev => { const el = ev.target; live[el.dataset
 document.addEventListener('change', ev => {
   const el = ev.target;
   if (el.id === 'file') { if (el.files[0]) importData(el.files[0]); el.value = ''; return; }
-  if (el.id === 'gfile') { const f = el.files[0]; if (f) loadGarmin(async () => new Uint8Array(await f.arrayBuffer())); el.value = ''; return; }
+  if (el.id === 'gfile') { const f = el.files[0]; if (f) loadGarmin(f); el.value = ''; return; }
   commit[el.dataset.in]?.(el.value, el.dataset, el);
 });
 document.addEventListener('focusin', ev => { if (ev.target.matches?.('#reps, #kg, .cell')) ev.target.select(); });
@@ -1052,7 +1110,7 @@ let shownDay = today();
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState !== 'visible') return;
   if (shownDay !== today()) { shownDay = today(); if (['home', 'history', 'report'].includes(ui.view)) render(); }
-  tick(); keepAwake();
+  tick(); keepAwake(); if (meta) syncGarmin();
 });
 
 async function init() {
@@ -1073,7 +1131,7 @@ async function init() {
     $('#app').innerHTML = `<section class="card empty"><span class="mark bad">${ic('alert')}</span><h2>Der Speicher lässt sich nicht öffnen</h2><p class="muted">Schliesse die App ganz und öffne sie neu. Im privaten Modus von Safari kann die App nichts speichern.</p></section>`;
     return;
   }
-  render();
+  render(); syncGarmin();
   navigator.storage?.persist?.().catch(() => {});
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(e => console.error(e));
 }

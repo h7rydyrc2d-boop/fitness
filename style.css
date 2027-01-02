@@ -380,9 +380,10 @@ dialog .btn { min-height: var(--tap-lg); }
 /* Garmin: eine Zeile pro Runde */
 .lap { display: grid; gap: 10px; padding: 14px 0; }
 .lap:first-child { padding-top: 0; } .lap:last-child { padding-bottom: 0; }
-.steps { margin: 0; padding-left: 22px; display: grid; gap: 10px; font-size: var(--t-sm); color: var(--text-2); }
+.steps { margin: 0 0 var(--s4); padding-left: 22px; display: grid; gap: 10px; font-size: var(--t-sm); color: var(--text-2); }
 .steps b { color: var(--text); overflow-wrap: anywhere; }
 .steps .btn { margin-top: var(--s2); min-height: var(--tap); font-size: var(--t-sm); color: var(--text); }
+.keys { display: flex; flex-wrap: wrap; gap: var(--s2); }
 .pulse .ic { color: var(--accent-text); }
 
 /* Zusammenfassung */
