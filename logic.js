@@ -462,6 +462,30 @@ export function bikeWeeks(list, from, today) {
   return out;
 }
 
+// ---------- Garmin ----------
+// Gespeichert wird pro Training oder Fahrt: { start, seconds, avg, max, kcal }. avg und max = Puls.
+// Runden mit gespeicherten Sätzen sind Krafttraining, die übrigen Airbike. Ohne Vergleich gilt die letzte von mehreren als Airbike.
+export function guessLaps(laps, session) {
+  const times = session ? session.entries.flatMap(doneSets).map(s => s.at).filter(Boolean) : [];
+  const gym = laps.map(l => times.some(t => t >= l.start && t <= l.end));
+  if (gym.some(Boolean)) return gym.map(g => (g ? 'gym' : 'bike'));
+  return laps.map((l, i) => (laps.length > 1 ? (i === laps.length - 1 ? 'bike' : 'gym') : session ? 'gym' : 'bike'));
+}
+export function mergeLaps(laps) {
+  const own = laps.filter(l => l.avg), time = own.reduce((a, l) => a + l.seconds, 0), kcal = laps.reduce((a, l) => a + (l.kcal || 0), 0);
+  return { start: Math.min(...laps.map(l => l.start)), seconds: laps.reduce((a, l) => a + l.seconds, 0), kcal: kcal || null,
+    avg: time ? Math.round(own.reduce((a, l) => a + l.avg * l.seconds, 0) / time) : null, max: Math.max(0, ...laps.map(l => l.max || 0)) || null };
+}
+// Höchster Puls rund um das Speichern eines Satzes
+export function pulseAt(hr, at) {
+  const own = hr.filter(([t]) => t >= at - 75000 && t <= at + 10000).map(r => r[1]);
+  return own.length ? Math.max(...own) : null;
+}
+export const addPulse = (session, garmin, hr) => ({ ...session, garmin, entries: session.entries.map(e => ({ ...e,
+  sets: e.sets.map(s => { const { hr: old, ...rest } = s, p = s.state === 'done' && s.at ? pulseAt(hr, s.at) : null; return p ? { ...rest, hr: p } : rest; }) })) });
+// Meter pro Herzschlag. Steigt der Wert, leistet das Herz mit gleich vielen Schlägen mehr.
+export const bikePulse = b => (b.garmin?.avg ? bikeKm(b) * 1000 / (b.garmin.avg * b.seconds / 60) : null);
+
 // ---------- Kalender ----------
 export const addMonths = (month, n) => { const d = toDate(month + '-01'); d.setMonth(d.getMonth() + n); return iso(d).slice(0, 7); };
 // Alle Tage eines Monats mit Status: done | madeup | missed | open | planned | null
@@ -507,6 +531,11 @@ function cleanExercise(x) {
     heavySets: Math.floor(num(x.heavySets, 0, startReps.length - optional - 1, 0)) });
 }
 
+function cleanGarmin(g) {
+  const start = num(g?.start, 0, 1e14, null), seconds = num(g?.seconds, 1, 86400, null);
+  return start === null || seconds === null ? {} : { garmin: { start, seconds, avg: num(g.avg, 20, 250, null), max: num(g.max, 20, 250, null), kcal: num(g.kcal, 1, 20000, null) } };
+}
+
 export function cleanBackup(b, today) {
   need(b && b.app === 'fitness-tracker' && b.version === 1, 'Das ist keine Sicherung dieser App.');
   need(Array.isArray(b.plan) && b.plan.length && Array.isArray(b.sessions) && Array.isArray(b.schedule) && b.schedule.length, 'Die Sicherung ist unvollständig.');
@@ -523,23 +552,23 @@ export function cleanBackup(b, today) {
     need(s && isDate(s.date) && ['done', 'missed'].includes(s.status) && Array.isArray(s.entries), 'Ein Training ist beschädigt.');
     return { id: str(s.id) || uid(), dayId: str(s.dayId), dayName: str(s.dayName), status: s.status, date: s.date,
       plannedDate: isDate(s.plannedDate) ? s.plannedDate : null,
-      startedAt: num(s.startedAt, 0, 1e14, null), endedAt: num(s.endedAt, 0, 1e14, null),
+      startedAt: num(s.startedAt, 0, 1e14, null), endedAt: num(s.endedAt, 0, 1e14, null), ...cleanGarmin(s.garmin),
       entries: s.entries.map(e => {
         need(e && Array.isArray(e.sets), 'Ein Training ist beschädigt.');
         return { exId: str(e.exId), name: str(e.name) || 'Übung', equip: EQ.includes(e.equip) ? e.equip : 'KB', ss: !!e.ss,
           optional: e.optional ? 1 : 0, range: str(e.range), weight: num(e.weight, 0, 999, 0), note: str(e.note, 1000),
           heavySets: num(e.heavySets, 0, 10, 0), heavyWeight: num(e.heavyWeight, 0, 999, null),
           sets: e.sets.map(x => {
-            const reps = num(x && x.reps, 0, 999, null);
+            const reps = num(x && x.reps, 0, 999, null), hr = num(x && x.hr, 20, 250, null);
             return { target: num(x && x.target, 1, 999, 1), reps, weight: num(x && x.weight, 0, 999, 0),
-              state: x && x.state === 'done' && reps !== null ? 'done' : 'skipped' };
+              state: x && x.state === 'done' && reps !== null ? 'done' : 'skipped', ...(hr ? { hr } : {}) };
           }) };
       }) };
   });
   // Ältere Sicherungen haben noch keine Airbike-Fahrten.
   const airbike = (Array.isArray(b.airbike) ? b.airbike : [])
     .filter(x => x && isDate(x.date) && num(x.seconds, 1, 86400, null) !== null && num(x.dist, .01, 999, null) !== null)
-    .map(x => ({ id: str(x.id) || uid(), date: x.date, seconds: x.seconds, dist: x.dist, unit: x.unit === 'km' ? 'km' : 'mi' }));
+    .map(x => ({ id: str(x.id) || uid(), date: x.date, seconds: x.seconds, dist: x.dist, unit: x.unit === 'km' ? 'km' : 'mi', ...cleanGarmin(x.garmin) }));
   const st = b.settings || {};
   // Ältere Sicherungen haben noch kein Körpergewicht.
   const bw = new Map();
@@ -549,5 +578,5 @@ export function cleanBackup(b, today) {
   }
   return { plan, planVersion: num(b.planVersion, 0, 999, 0), schedule, sessions, startDate: isDate(b.startDate) ? b.startDate : today, airbike,
     bodyweights: [...bw].map(([date, kg]) => ({ date, kg })).sort((a, c) => a.date.localeCompare(c.date)),
-    settings: { rest: num(st.rest, 10, 600, 90), timer: st.timer !== false, sound: st.sound !== false, weights: cleanWeights(st.weights) } };
+    settings: { rest: num(st.rest, 10, 600, 90), timer: st.timer !== false, sound: st.sound !== false, ...(st.garmin === true ? { garmin: true } : {}), weights: cleanWeights(st.weights) } };
 }

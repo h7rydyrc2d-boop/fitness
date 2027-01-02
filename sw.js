@@ -1,7 +1,7 @@
 // Macht die App offline nutzbar. Nach jeder Änderung an der App die Nummer hier und in app.js erhöhen,
 // sonst zeigt das iPhone weiter die alte Version.
-const VERSION = 'fitness-tracker-14.0';
-const FILES = ['./', 'index.html', 'style.css', 'app.js', 'logic.js', 'db.js', 'manifest.json', 'icons/icon-180.png', 'icons/icon-512.png'];
+const VERSION = 'fitness-tracker-15.0';
+const FILES = ['./', 'index.html', 'style.css', 'app.js', 'logic.js', 'garmin.js', 'db.js', 'manifest.json', 'icons/icon-180.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(VERSION).then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting()));

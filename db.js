@@ -37,6 +37,7 @@ export function load() {
 export const saveMeta = meta => write(kv => kv.put(meta, 'meta'));
 export const saveActive = a => write(kv => (a ? kv.put(a, 'active') : kv.delete('active')));
 export const saveSession = s => write((kv, se) => se.put(s));
+export const saveBoth = (meta, s) => write((kv, se) => { kv.put(meta, 'meta'); if (s) se.put(s); });
 export const deleteSession = id => write((kv, se) => se.delete(id));
 export const finish = s => write((kv, se) => { se.put(s); kv.delete('active'); });
 export const replaceAll = (meta, sessions) => write((kv, se) => {

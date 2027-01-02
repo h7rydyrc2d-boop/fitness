@@ -1,8 +1,9 @@
 import * as L from './logic.js';
 import * as db from './db.js';
+import { fromText, readActivity } from './garmin.js';
 
-// Steht unter «Mehr». Muss gleich sein wie in sw.js. Kleine Änderung: 14.0 → 14.1, grosse: 14.1 → 15.0
-const APP_VERSION = '14.0';
+// Steht unter «Mehr». Muss gleich sein wie in sw.js. Kleine Änderung: 15.0 → 15.1, grosse: 15.1 → 16.0
+const APP_VERSION = '15.0';
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const today = () => L.iso(new Date());
@@ -35,6 +36,7 @@ const ICONS = {
   more: '<path d="M4 7.500h9M18.500 7.500H20M4 16.500h1.500M11 16.500h9"/><circle cx="15.800" cy="7.500" r="2.700"/><circle cx="8.200" cy="16.500" r="2.700"/>',
   body: '<rect x="3" y="3.500" width="18" height="17" rx="5"/><path d="M7.500 11a5 5 0 0 1 9 0M12 11.500l1.800-2.500"/>',
   bike: '<circle cx="6" cy="16" r="3.700"/><circle cx="18" cy="16" r="3.700"/><path d="M6 16l3.500-7h5.500l3 7M9.500 9l3 7H6M8 6.500h3M15 9l-.8-3h2.600"/>',
+  heart: '<path d="M12 20C5.500 15.500 3.500 12 3.500 9a4.500 4.500 0 0 1 8.500-2 4.500 4.500 0 0 1 8.500 2c0 3-2 6.500-8.500 11z"/>',
   cal: '<rect x="3.500" y="5" width="17" height="15.500" rx="4"/><path d="M8 3v3.500M16 3v3.500M3.800 10.200h16.400"/>',
   timer: '<circle cx="12" cy="13.500" r="7.700"/><path d="M9.500 2.800h5M12 9.500v4"/>',
   save: '<path d="M12 3.500v11M7.500 10.500l4.500 4.500 4.500-4.500M4.500 16.500v2.500a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-2.500"/>',
@@ -191,6 +193,7 @@ function homeView() {
     : `<button class="btn main" data-act="start" data-day="${next.dayId}">${ic('play')}Jetzt starten</button>`}</section></div>` : ''}
   <div class="rounds">${!active && next && isToday ? roundBtn('moon', 'Verschlafen', `data-act="miss" data-day="${next.dayId}" data-slot="${t}"`) : ''}${!active && next ? roundBtn('swap', isToday ? 'Anderes Training' : 'Anderes', 'data-act="choose"') : ''}${!active && planDay('extra') ? roundBtn('plus', 'Spontanes Training', 'data-act="startExtra"') : ''}${roundBtn('bike', 'Airbike eintragen', 'data-act="newBike"')}</div>
   ${(active || isToday) && !bwOn(t) ? `<section class="card">${head('body', 'Körpergewicht')}${bwForm('home', 'Heute')}</section>` : ''}
+  ${meta.settings.garmin && !active && [...gymOn(t), ...bikesOn(t)].some(x => !x.garmin) ? `<section class="card">${head('heart', 'Puls von heute')}<p class="small muted">Hol die Daten von deiner Uhr und verbinde sie mit deinem Training.</p><button class="btn tonal" data-act="openGarmin">Daten von Garmin holen</button></section>` : ''}
   ${missedToday && !active ? `<section class="card"><h3>${esc(planDay(missedToday.dayId).name)} von heute</h3><p class="small muted">Als verschlafen eingetragen. Du kannst es heute noch machen oder an einem anderen Tag nachholen.</p>
     <div class="row"><button class="btn slim grow" data-act="start" data-day="${missedToday.dayId}" data-slot="${t}">Doch trainieren</button><button class="btn slim grow" data-act="unmiss" data-day="${missedToday.dayId}" data-slot="${t}">Rückgängig</button></div></section>` : ''}
   ${!active ? old.map(s => `<section class="card"><div class="row"><span class="mark ${s.st === 'missed' ? 'bad' : 'warn'}">${ic(s.st === 'missed' ? 'x' : 'ask')}</span><h3 class="grow">${esc(planDay(s.dayId).name)} von ${dayName(s.date)} ${s.st === 'missed' ? 'nachholen?' : 'ist noch offen'}</h3></div>
@@ -324,13 +327,15 @@ function summaryView() {
     ${st.bodyReps ? `<p>${st.bodyReps} Wiederholungen mit Körpergewicht</p>` : ''}
     <p class="withic ${prev && diff > 0 ? 'good' : 'muted'}">${prev && diff ? ic(diff > 0 ? 'up' : 'down') : ''}${prev ? `${diff === 0 ? 'Gleich viel Volumen wie' : `${big(Math.abs(diff))} kg ${diff > 0 ? 'mehr' : 'weniger'} Volumen als`} am ${short(prev.date)}` : 'Das ist dein erstes Training dieser Art. Ab dem nächsten Mal siehst du hier den Vergleich.'}</p></section>
   ${s.date === today() ? `<section class="card">${bwOn(s.date) ? `<p class="withic">${ic('check')}<span>Körpergewicht heute: <b>${kg(bwOn(s.date).kg)} kg</b></span></p>` : bwForm('summary')}</section>` : ''}
+  ${garminCard(s)}
   ${moved.length ? `<section class="card"><h3>Gewicht fürs nächste Mal übernehmen?</h3>${moved.map(e => `<div class="row"><div class="grow">${esc(e.name)}<div class="small muted">Plan ${kg(planEx(e.exId).weight)} kg · heute ${kg(L.topWeight(e))} kg</div></div><button class="btn slim" data-act="adopt" data-ex="${esc(e.exId)}" data-w="${L.topWeight(e)}">${kg(L.topWeight(e))} kg</button></div>`).join('')}</section>` : ''}
   <section class="card">${head('plan', 'Übungen')}<div class="list">${s.entries.map(e => {
     const old = L.lastEntry(sessions, e.exId, s), n = L.doneSets(e).length;
     const c = n && old && L.isBody(old.entry) === L.isBody(e) ? L.compareEntries(e, old.entry) : null;
-    return `<div class="item"><div class="grow">${esc(e.name)}<div class="small muted">${setText(e)}</div>${old && n && !L.isBody(e) && L.topWeight(e) > L.topWeight(old.entry) && L.doneSets(e).some(s => s.reps < s.target) ? '<div class="small muted">Weniger Wiederholungen sind nach einer Steigerung normal.</div>' : ''}</div><div class="end ${c === 1 ? 'good' : ''}">${!n ? 'ausgelassen' : c === null ? 'neu' : [`${ic('down')}weniger`, 'gehalten', `${ic('up')}gesteigert`][c + 1]}</div></div>`; }).join('')}</div></section>
+    return `<div class="item"><div class="grow">${esc(e.name)}<div class="small muted">${setText(e)}</div>${pulses(e)}${old && n && !L.isBody(e) && L.topWeight(e) > L.topWeight(old.entry) && L.doneSets(e).some(s => s.reps < s.target) ? '<div class="small muted">Weniger Wiederholungen sind nach einer Steigerung normal.</div>' : ''}</div><div class="end ${c === 1 ? 'good' : ''}">${!n ? 'ausgelassen' : c === null ? 'neu' : [`${ic('down')}weniger`, 'gehalten', `${ic('up')}gesteigert`][c + 1]}</div></div>`; }).join('')}</div></section>
   <button class="btn main stick" data-act="tab" data-v="home">Fertig</button>`;
 }
+const pulses = e => { const p = L.doneSets(e).map(s => s.hr || '–'); return p.some(v => v !== '–') ? `<div class="small muted">Puls ${p.join('/')}</div>` : ''; };
 function setText(e) {
   const d = L.doneSets(e);
   if (!d.length) return '–';
@@ -365,7 +370,7 @@ function historyView() {
   ${list.map(s => {
     const m = L.toDate(s.date).toLocaleDateString('de-CH', { month: 'long', year: 'numeric' });
     const top = m === month ? '' : `<h2 class="month">${m}</h2>`; month = m;
-    if (s.bike) return `${top}<button class="card log air" data-act="editBike" data-id="${esc(s.id)}"><span class="row">${dateBox(s.date)}<span class="grow"><b class="log-name withic">${ic('bike')}Airbike</b><span class="small muted">${dayName(s.date)}</span></span><span class="muted">${ic('next')}</span></span>
+    if (s.bike) return `${top}<button class="card log air" data-act="editBike" data-id="${esc(s.id)}"><span class="row">${dateBox(s.date)}<span class="grow"><b class="log-name withic">${ic('bike')}Airbike</b><span class="small muted">${dayName(s.date)}${s.garmin?.avg ? ` · Ø Puls ${s.garmin.avg}` : ''}</span></span><span class="muted">${ic('next')}</span></span>
       <span class="stats">${stat(duration(s.seconds), 'Minuten')}${stat(km2(s), 'km')}${stat(one(L.bikeSpeed(s)), 'km/h')}</span></button>`;
     if (s.status === 'missed') {
       const st = L.slotStatus({ date: s.plannedDate, dayId: s.dayId }, sessions, t);
@@ -373,7 +378,7 @@ function historyView() {
       return `${top}<button class="card log miss" data-act="missedMenu" data-id="${esc(s.id)}"><span class="row">${dateBox(s.date)}<span class="grow"><b class="log-name">${esc(title(s))}</b><span class="small muted">${dayName(s.date)}</span></span><span class="small ${fixed ? 'muted' : 'bad'}">${fixed ? 'nachgeholt' : 'verschlafen'}</span></span></button>`;
     }
     const st = L.sessionStats(s);
-    return `${top}<button class="card log" data-act="edit" data-id="${esc(s.id)}"><span class="row">${dateBox(s.date)}<span class="grow"><b class="log-name">${esc(title(s))}</b><span class="small muted">${dayName(s.date)}${s.plannedDate && s.plannedDate < s.date ? ` · nachgeholt vom ${short(s.plannedDate)}` : ''}</span></span><span class="muted">${ic('next')}</span></span>
+    return `${top}<button class="card log" data-act="edit" data-id="${esc(s.id)}"><span class="row">${dateBox(s.date)}<span class="grow"><b class="log-name">${esc(title(s))}</b><span class="small muted">${dayName(s.date)}${s.plannedDate && s.plannedDate < s.date ? ` · nachgeholt vom ${short(s.plannedDate)}` : ''}${s.garmin?.avg ? ` · Ø Puls ${s.garmin.avg}` : ''}</span></span><span class="muted">${ic('next')}</span></span>
       <span class="stats">${stat(st.minutes ?? '–', 'Minuten')}${st.volume ? stat(big(st.volume), 'kg Volumen') : stat(st.bodyReps, 'Wdh')}${stat(`${st.hit}/${st.sets}`, 'Ziel erreicht')}</span></button>`;
   }).join('') || `<section class="card empty"><span class="mark soft">${ic('history')}</span><h2>Noch keine Trainings</h2><p class="muted">Sobald du das erste gemacht hast, erscheint es hier.</p><button class="btn main" data-act="choosePast">${ic('plus')}Training nachtragen</button></section>`}`;
 }
@@ -390,7 +395,8 @@ function editView() {
   return `<header class="row"><button class="icon" data-act="tab" data-v="history" aria-label="Zurück">${ic('back')}</button><h2 class="grow">${esc(d.dayName)} ${ui.isNew ? 'nachtragen' : 'bearbeiten'}</h2></header>
   <section class="card"><label class="field">Wann hast du trainiert?<input type="date" data-in="date" max="${today()}" value="${d.date}"></label>
   <p class="small muted">${ui.isNew ? 'Deine Zielwerte sind schon eingetragen. Passe an, was anders war. ' : ''}Leeres Feld = Satz nicht gemacht.</p></section>
-  ${d.entries.map((e, i) => `<section class="card"><h3>${esc(e.name)}</h3><div class="sets ${L.isBody(e) ? 'body' : ''}"><span></span><span class="small muted">Wdh</span>${L.isBody(e) ? '' : '<span class="small muted">kg</span>'}
+  ${ui.isNew ? '' : garminCard(d)}
+  ${d.entries.map((e, i) => `<section class="card"><h3>${esc(e.name)}</h3>${pulses(e)}<div class="sets ${L.isBody(e) ? 'body' : ''}"><span></span><span class="small muted">Wdh</span>${L.isBody(e) ? '' : '<span class="small muted">kg</span>'}
     ${e.sets.map((s, j) => `<span class="muted small">Satz ${j + 1}</span><input class="cell" inputmode="numeric" data-in="eReps" data-e="${i}" data-s="${j}" aria-label="${esc(e.name)} Satz ${j + 1} Wiederholungen" value="${s.state === 'done' ? s.reps : ''}">${L.isBody(e) ? '' : `<input class="cell" inputmode="decimal" data-in="eKg" data-e="${i}" data-s="${j}" aria-label="${esc(e.name)} Satz ${j + 1} Gewicht" value="${kg(s.weight)}">`}`).join('')}</div>
     <label class="field">Notiz<input data-in="eNote" data-e="${i}" maxlength="1000" value="${esc(e.note)}"></label></section>`).join('')}
   <button class="btn main stick" data-act="saveEdit">Speichern</button>${ui.isNew ? '' : '<button class="btn danger" data-act="deleteSession">Training löschen</button>'}`;
@@ -406,7 +412,7 @@ const bikeDays = () => meta.airbike.map(b => b.date);
 function bikeDraft() {
   const d = ui.draft, min = d.min.trim() ? parse(d.min) : 0, sec = d.sec.trim() ? parse(d.sec) : 0, dist = parse(d.dist);
   if (min === null || sec === null || sec >= 60 || !Number.isInteger(min) || !Number.isInteger(sec) || !(min * 60 + sec) || !dist) return null;
-  return { id: d.id, date: d.date, seconds: min * 60 + sec, dist, unit: d.unit };
+  return { id: d.id, date: d.date, seconds: min * 60 + sec, dist, unit: d.unit, ...(d.garmin ? { garmin: d.garmin } : {}) };
 }
 function bikeResult() {
   const b = bikeDraft();
@@ -420,7 +426,72 @@ function bikeView() {
     <label class="field">Distanz in ${d.unit === 'mi' ? 'Meilen' : 'Kilometern'}<input data-in="bDist" inputmode="decimal" maxlength="6" placeholder="z.B. 3.5" value="${esc(d.dist)}"></label>
     <div class="seg">${[['mi', 'Meilen'], ['km', 'Kilometer']].map(([v, label]) => `<button data-act="bikeUnit" data-v="${v}" aria-pressed="${v === d.unit}">${label}</button>`).join('')}</div></section>
   <section class="card" id="bike-result">${bikeResult()}</section>
+  ${ui.isNew ? '' : garminCard(d)}
   <button class="btn main stick" data-act="saveBike">Speichern</button>${ui.isNew ? '' : '<button class="btn danger" data-act="deleteBike">Fahrt löschen</button>'}`;
+}
+
+// ---------- Garmin ----------
+const SHORTCUT = 'Garmin holen';
+const timeOf = ms => { const d = new Date(ms); return `${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`; };
+const pulseText = g => [g.avg && `Ø Puls ${g.avg}`, g.max && `höchster ${g.max}`, g.kcal && `${g.kcal} kcal`].filter(Boolean).join(' · ') || 'Kein Puls aufgezeichnet';
+const pulseLine = g => `<span class="withic pulse">${ic('heart')}<span>${pulseText(g)}</span></span>`;
+const pulseStats = g => `<div class="stats">${stat(g.avg ?? '–', 'Ø Puls')}${stat(g.max ?? '–', 'höchster Puls')}${stat(g.kcal ?? '–', 'kcal')}</div>`;
+// Karte bei einem Training oder einer Fahrt: Werte zeigen oder holen
+const garminCard = x => (!x.garmin && !meta.settings.garmin ? '' : `<section class="card">${head('heart', 'Garmin')}${x.garmin ? pulseStats(x.garmin) : '<p class="small muted">Noch kein Puls von deiner Uhr.</p>'}
+  ${meta.settings.garmin ? `<button class="btn tonal" data-act="openGarmin">${x.garmin ? 'Neu einlesen' : 'Daten von Garmin holen'}</button>` : ''}</section>`);
+const gymOn = d => sessions.filter(s => s.status === 'done' && s.date === d);
+const bikesOn = d => meta.airbike.filter(b => b.date === d);
+async function loadGarmin(read) {
+  let a;
+  try { a = await readActivity(await read()); } catch (e) { return toast(e.message, true); }
+  const date = L.iso(new Date(a.start)), gym = gymOn(date), bikes = bikesOn(date);
+  const near = gym.find(s => s.startedAt && s.startedAt < a.laps[a.laps.length - 1].end && (s.endedAt || 0) > a.start) || gym.find(s => !s.garmin) || gym[0];
+  Object.assign(ui, { garmin: { ...a, date, use: L.guessLaps(a.laps, near), gym: near?.id || '', bike: (bikes.find(b => !b.garmin) || bikes[0])?.id || '', dist: '', unit: meta.airbike[meta.airbike.length - 1]?.unit || 'mi' } });
+  render(); scrollTo(0, 0);
+}
+function garminView() {
+  const g = ui.garmin;
+  const header = `<header class="row"><button class="icon" data-act="tab" data-v="${ui.from}" aria-label="Zurück">${ic('back')}</button><h2 class="grow">Garmin-Daten</h2></header>`;
+  if (!g) return `${header}
+    <section class="card">${isIOS ? `<p class="small muted">Der Kurzbefehl holt dein neustes Training. Komm danach hierher zurück und tippe auf «Einfügen».</p><button class="btn main" data-act="runShortcut">1. Von Garmin holen</button><button class="btn tonal" data-act="pasteGarmin">2. Einfügen</button>`
+      : '<p class="small muted">Wähle die Datei, die du in Garmin Connect mit «Original exportieren» geladen hast.</p>'}
+      <button class="btn ${isIOS ? '' : 'main'}" data-act="pickGarmin">Datei wählen</button><input type="file" id="gfile" hidden></section>
+    ${isIOS ? `<section class="card">${garminHelp()}</section>` : ''}`;
+  const gym = gymOn(g.date), bikes = bikesOn(g.date), has = k => g.use.includes(k);
+  const pick = (name, list, val) => `<label class="field">Gehört zu<select data-in="${name}">${list.map(([v, label]) => `<option value="${v}" ${v === val ? 'selected' : ''}>${esc(label)}</option>`).join('')}</select></label>`;
+  return `${header}
+  <section class="card"><div><h3>${long(g.date)}</h3><p class="small muted">${timeOf(g.start)} Uhr · ${g.laps.length} ${g.laps.length === 1 ? 'Runde' : 'Runden'} gefunden</p></div>
+    <div class="list">${g.laps.map((l, i) => `<div class="lap"><div><div class="row between"><b>Runde ${i + 1}</b><span class="muted">${duration(l.seconds)}</span></div><span class="small muted">${pulseText(l)}</span></div>
+      <label class="field"><select data-in="gLap" data-i="${i}" aria-label="Runde ${i + 1} verwenden für">${[['gym', 'Krafttraining'], ['bike', 'Airbike'], ['', 'Nicht verwenden']].map(([v, label]) => `<option value="${v}" ${v === g.use[i] ? 'selected' : ''}>${label}</option>`).join('')}</select></label></div>`).join('')}</div></section>
+  ${has('gym') ? `<section class="card">${head('home', 'Krafttraining')}${gym.length ? pick('gGym', gym.map(s => [s.id, title(s)]), g.gym) : '<p class="small warn">An diesem Tag ist kein Training erfasst. Beende oder trage es zuerst nach. Oder stelle die Runde auf «Nicht verwenden».</p>'}</section>` : ''}
+  ${has('bike') ? `<section class="card">${head('bike', 'Airbike')}${bikes.length ? pick('gBike', [...bikes.map(b => [b.id, `Fahrt mit ${km2(b)} km in ${duration(b.seconds)}`]), ['', 'Neue Fahrt']], g.bike) : ''}
+    ${g.bike ? '' : `<p class="small muted">Die Zeit kommt von der Uhr. Die Distanz steht auf dem Airbike.</p><label class="field">Distanz in ${g.unit === 'mi' ? 'Meilen' : 'Kilometern'}<input data-in="gDist" inputmode="decimal" maxlength="6" placeholder="z.B. 3.5" value="${esc(g.dist)}"></label>
+      <div class="seg">${[['mi', 'Meilen'], ['km', 'Kilometer']].map(([v, label]) => `<button data-act="gUnit" data-v="${v}" aria-pressed="${v === g.unit}">${label}</button>`).join('')}</div>`}</section>` : ''}
+  <button class="btn main stick" data-act="saveGarmin">Übernehmen</button>`;
+}
+// Schritte für den Kurzbefehl, mit Knöpfen zum Kopieren der Adressen
+const API = 'https://personal.connectapi.garmin.com/';
+const COPY = { name: SHORTCUT, token: `${API}personalapitoken-service/personal-api/personal-api-key/token`, list: `${API}activitylist-service/activities/search/activities?limit=1`, file: `${API}download-service/files/activity/` };
+const copyBtn = (k, label) => `<button class="btn slim" data-act="copy" data-k="${k}">${label}</button>`;
+const garminHelp = () => `<details><summary>Kurzbefehl einrichten (einmalig)</summary><ol class="steps">
+  <li>Öffne <b>connect.garmin.com/app/settings/personalApiToken</b>, melde dich an und erstelle mit <b>Create Key</b> deinen Schlüssel. Er wird nur einmal angezeigt. Behandle ihn wie ein Passwort.</li>
+  <li>Öffne auf dem iPhone die App <b>Kurzbefehle</b>, tippe auf <b>+</b> und nenne den Kurzbefehl genau so: <b>${SHORTCUT}</b>${copyBtn('name', 'Namen kopieren')}</li>
+  <li>Aktion <b>Text</b>: Füge deinen Schlüssel ein.</li>
+  <li>Aktion <b>Inhalte von URL abrufen</b> mit Adresse 1. Methode <b>POST</b>. Header: links <b>Authorization</b>, rechts <b>ApiKey</b>, ein Leerschlag und die Variable <b>Text</b>.${copyBtn('token', 'Adresse 1 kopieren')}</li>
+  <li>Aktion <b>Variable setzen</b>: Name <b>Token</b>.</li>
+  <li>Aktion <b>Inhalte von URL abrufen</b> mit Adresse 2. Methode <b>GET</b>. Header: links <b>Authorization</b>, rechts <b>Bearer</b>, ein Leerschlag und die Variable <b>Token</b>.${copyBtn('list', 'Adresse 2 kopieren')}</li>
+  <li>Aktion <b>Wörterbuchwert abrufen</b>: Wert für den Schlüssel <b>activityId</b>.</li>
+  <li>Aktion <b>Inhalte von URL abrufen</b> mit Adresse 3, direkt dahinter die Variable <b>Wörterbuchwert</b>. Methode und Header wie in Schritt 6.${copyBtn('file', 'Adresse 3 kopieren')}</li>
+  <li>Aktion <b>Base64-codieren</b>, danach Aktion <b>In Zwischenablage kopieren</b>.</li></ol></details>`;
+function pulseReport() {
+  const own = L.trained(sessions).filter(s => s.garmin?.avg && s.date >= rangeStart());
+  charts.hr = null;
+  if (!own.length) return '';
+  const pts = own.map(s => ({ date: s.date, v: s.garmin.avg })), kcal = own.reduce((a, s) => a + (s.garmin.kcal || 0), 0);
+  charts.hr = { pts, unit: 'Schläge/Min' };
+  return `<section class="card">${head('heart', 'Puls im Krafttraining')}${top(pts, 'Ø Puls', 'hr', true)}${chart(pts, 'Puls im Krafttraining', 'hr', false, 10)}
+    <p class="small muted">Durchschnittlicher Puls pro Training, gemessen von deiner Uhr.</p>
+    <div class="tiles three-up">${tile(Math.max(...own.map(s => s.garmin.max || 0)) || '–', 'höchster Puls')}${tile(kcal ? big(kcal) : '–', 'kcal total')}${tile(kcal ? big(kcal / own.length) : '–', 'kcal pro Training')}</div></section>`;
 }
 
 // ---------- Report ----------
@@ -456,22 +527,23 @@ function bodyReport() {
     ${all.length ? `<details><summary>Alle Einträge</summary><table><tr><th>Datum</th><th>kg</th><th></th></tr>${[...all].reverse().map(b => `<tr><td>${short(b.date)}${b.date.slice(0, 4)}</td><td>${kg(b.kg)}</td><td><button class="icon" data-act="delBw" data-d="${b.date}" aria-label="Eintrag vom ${short(b.date)} löschen">${ic('x')}</button></td></tr>`).join('')}</table></details>` : ''}</section>`;
 }
 // Drei Blickwinkel: Vergleichswert über alle Längen, reines Tempo, Umfang pro Woche
-const BIKE = { form: ['Form', 'km in 10 Min'], speed: ['Tempo', 'km/h'], weeks: ['Pro Woche', 'Min'] };
+const BIKE = { form: ['Form', 'km in 10 Min'], speed: ['Tempo', 'km/h'], weeks: ['Pro Woche', 'Min'], pulse: ['Puls', 'm pro Schlag'] };
 function bikeReport(seg) {
-  const all = meta.airbike, from = ui.range === 'all' ? '0000-01-01' : rangeStart(), own = all.filter(b => b.date >= from), k = ui.bike || 'form', [label, unit] = BIKE[k];
+  const all = meta.airbike, from = ui.range === 'all' ? '0000-01-01' : rangeStart(), own = all.filter(b => b.date >= from), withPulse = own.some(L.bikePulse), k = ui.bike === 'pulse' && !withPulse ? 'form' : ui.bike || 'form', [label, unit] = BIKE[k];
   const add = `<button class="btn tonal" data-act="newBike">${ic('plus')}Airbike eintragen</button>`;
   charts.bike = null;
   if (!own.length) return `<section class="card">${head('bike', 'Airbike')}<p class="muted">${all.length ? 'In diesem Zeitraum gibt es keine Fahrten.' : 'Noch keine Fahrten. Trage nach dem Airbike Zeit und Distanz ein.'}</p>${add}</section>`;
   const round = (v, n) => Math.round(v * n) / n;
   const pts = k === 'weeks' ? L.bikeWeeks(all, ui.range === 'all' ? own[0].date : from, today()).map(w => ({ date: w.date, v: Math.round(w.v), label: `Woche vom ${short(w.date)}` }))
-    : k === 'form' ? own.filter(b => L.bikeForm(b) !== null).map(b => ({ date: b.date, v: round(L.bikeForm(b), 100) })) : own.map(b => ({ date: b.date, v: round(L.bikeSpeed(b), 10) }));
+    : k === 'form' ? own.filter(b => L.bikeForm(b) !== null).map(b => ({ date: b.date, v: round(L.bikeForm(b), 100) })) : k === 'pulse' ? own.filter(L.bikePulse).map(b => ({ date: b.date, v: round(L.bikePulse(b), 100) })) : own.map(b => ({ date: b.date, v: round(L.bikeSpeed(b), 10) }));
   charts.bike = pts.length ? { pts, unit } : null;
   const sum = L.bikeTotals(own), best = f => all.reduce((m, b) => (f(b) > (m ? f(m) : 0) ? b : m), null);
   const far = best(L.bikeKm), fast = best(L.bikeSpeed), top10 = best(L.bikeForm), when = b => `${short(b.date)}${b.date.slice(2, 4)}`;
   const why = { form: 'So weit kämst du etwa in 10 Minuten. Damit kannst du kurze und lange Fahrten vergleichen. Steigt der Wert, wirst du fitter. Es ist eine Schätzung, am genauesten bei gleichmässigem Tempo.',
-    speed: 'Dein Durchschnittstempo. Auf langen Fahrten ist es normalerweise tiefer als auf kurzen.', weeks: 'Wie viele Minuten du pro Woche gefahren bist.' };
-  return `<section class="card">${head('bike', 'Airbike')}${seg(Object.entries(BIKE).map(([v, [name]]) => [v, name]), k, 'bikeMetric')}
-    ${pts.length ? `${k === 'weeks' ? figure(pts[pts.length - 1], unit, 'bike') : top(pts, k === 'form' ? 'km' : unit, 'bike', k === 'speed')}${chart(pts, `Airbike ${label}`, 'bike', k === 'weeks', k === 'form' ? .4 : 2)}` : '<p class="muted">Für diesen Wert braucht es eine Fahrt von mindestens 3 Minuten.</p>'}
+    speed: 'Dein Durchschnittstempo. Auf langen Fahrten ist es normalerweise tiefer als auf kurzen.', weeks: 'Wie viele Minuten du pro Woche gefahren bist.',
+    pulse: 'So viele Meter schaffst du pro Herzschlag. Steigt der Wert bei ähnlich langen Fahrten, wirst du fitter.' };
+  return `<section class="card">${head('bike', 'Airbike')}${seg(Object.entries(BIKE).filter(([v]) => v !== 'pulse' || withPulse).map(([v, [name]]) => [v, name]), k, 'bikeMetric')}
+    ${pts.length ? `${k === 'weeks' ? figure(pts[pts.length - 1], unit, 'bike') : top(pts, k === 'form' ? 'km' : k === 'pulse' ? 'm' : unit, 'bike', k === 'speed')}${chart(pts, `Airbike ${label}`, 'bike', k === 'weeks', k === 'form' ? .4 : k === 'pulse' ? 1 : 2)}` : '<p class="muted">Für diesen Wert braucht es eine Fahrt von mindestens 3 Minuten.</p>'}
     <p class="small muted">${why[k]}</p>
     <div class="tiles">${tile(sum.count, sum.count === 1 ? 'Fahrt' : 'Fahrten')}${tile(totalTime(sum.seconds), 'Zeit total')}${tile(`${one(sum.km)}<small> km</small>`, 'Distanz total')}${tile(`${one(sum.speed)}<small> km/h</small>`, 'Durchschnitt')}</div>
     <h3>Bestleistungen</h3><div class="tiles three-up">${tile(`${one(L.bikeKm(far))}<small> km</small>`, `Weiteste<br>${when(far)}`)}${tile(`${one(L.bikeSpeed(fast))}<small> km/h</small>`, `Schnellste<br>${when(fast)}`)}${top10 ? tile(`${kg(L.bikeForm(top10))}<small> km</small>`, `Form<br>${when(top10)}`) : ''}</div>
@@ -496,6 +568,7 @@ function reportView() {
     <p class="center">${RANGES[ui.range]} hast du <b>${r.done + r.madeup} von ${r.planned}</b> geplanten Trainings gemacht.</p></div>
     <div class="tiles">${tile(r.done, 'am geplanten Tag', 'c-ok')}${tile(r.madeup, 'nachgeholt', 'c-made')}${tile(r.missed, 'verschlafen', 'c-bad')}${r.open ? tile(r.open, 'offen', 'c-warn') : ''}${tile(streak, `volle ${streak === 1 ? 'Woche' : 'Wochen'} in Folge`)}</div>` : '<p class="muted">Noch keine Trainings in diesem Zeitraum.</p>'}</section>
   ${ui.ex ? exerciseReport(seg) : ''}
+  ${pulseReport()}
   ${bikeReport(seg)}
   ${bodyReport()}
   <section class="card">${head('history', 'Woche für Woche')}${weeks.length ? `<div class="list">${weeks.map(w => `<div class="week-row"><div class="row between"><b>Woche vom ${short(w.week)}</b>${w.up ? upTag(`${w.up} gesteigert`) : ''}</div>
@@ -591,6 +664,8 @@ function moreView() {
     <div class="row"><label class="field grow">Langhantelstange (kg)<input data-in="wNum" data-k="bar" inputmode="decimal" value="${kg(w.bar)}"></label><label class="field grow">Schritt total (kg)<input data-in="wNum" data-k="barStep" inputmode="decimal" value="${kg(w.barStep)}"></label></div>
     <label class="field">Kabel und Maschine: Schritt pro Seite (kg)<input data-in="wNum" data-k="cable" inputmode="decimal" value="${kg(w.cable)}"></label>
     <label class="check">Kabel als Total beider Seiten erfassen<input type="checkbox" data-in="wTotal" ${w.cableTotal ? 'checked' : ''}></label></section>
+  <section class="card">${head('heart', 'Garmin-Uhr')}<label class="check">Garmin-Daten verwenden<input type="checkbox" data-in="garminOn" ${s.garmin ? 'checked' : ''}></label>
+    <p class="small muted">Verbindet Puls und Kalorien deiner Uhr mit Training und Airbike. Die Daten bleiben auf diesem Gerät.</p>${s.garmin ? '<button class="btn tonal" data-act="openGarmin">Daten von Garmin holen</button>' : ''}</section>
   <section class="card">${head('save', 'Deine Daten')}<p class="small muted">Alles liegt nur auf diesem Gerät. Sichere es ab und zu, zum Beispiel in iCloud Drive. ${meta.lastBackup ? `Letzte Sicherung: ${long(meta.lastBackup)}.` : 'Du hast noch keine Sicherung.'}</p>
     <button class="btn main" data-act="export">Daten sichern</button><button class="btn" data-act="import">Sicherung einlesen</button><input type="file" id="file" accept=".json,application/json" hidden></section>
   <section class="card"><div class="row between"><h2>Version</h2><b>${APP_VERSION}</b></div><p class="small muted" id="newest">${newestText}</p></section>`;
@@ -768,7 +843,7 @@ const acts = {
   newBike: () => go('bike', { from: ui.view, isNew: true, draft: { id: L.uid(), date: today(), min: '', sec: '', dist: '', unit: meta.airbike[meta.airbike.length - 1]?.unit || 'mi' } }),
   editBike(d) {
     const b = meta.airbike.find(x => x.id === d.id);
-    go('bike', { from: 'history', isNew: false, draft: { id: b.id, date: b.date, min: String(Math.floor(b.seconds / 60)), sec: String(b.seconds % 60), dist: kg(b.dist), unit: b.unit } });
+    go('bike', { from: 'history', isNew: false, draft: { id: b.id, date: b.date, min: String(Math.floor(b.seconds / 60)), sec: String(b.seconds % 60), dist: kg(b.dist), unit: b.unit, garmin: b.garmin } });
   },
   bikeUnit: d => { ui.draft.unit = d.v; render(); },
   async saveBike() {
@@ -785,6 +860,34 @@ const acts = {
     if (await sheet('Fahrt löschen?', `Airbike vom ${long(ui.draft.date)} wird endgültig gelöscht.`, [['ok', 'Löschen', 'danger']]) !== 'ok') return;
     meta.airbike = meta.airbike.filter(b => b.id !== ui.draft.id);
     if (await saveMeta()) { go('history'); toast('Gelöscht.'); }
+  },
+  openGarmin: () => go('garmin', { from: ui.view === 'more' ? 'more' : ['edit', 'bike'].includes(ui.view) ? 'history' : 'home', garmin: null }),
+  runShortcut: () => { location.href = `shortcuts://run-shortcut?name=${encodeURIComponent(SHORTCUT)}`; },
+  pasteGarmin: () => loadGarmin(async () => {
+    let text; try { text = await navigator.clipboard.readText(); } catch { throw new Error('Einfügen wurde nicht erlaubt. Tippe nochmals und dann auf «Einsetzen».'); }
+    return fromText(text);
+  }),
+  async copy(d) { try { await navigator.clipboard.writeText(COPY[d.k]); toast('Kopiert.'); } catch { toast('Kopieren hat nicht geklappt.', true); } },
+  pickGarmin: () => $('#gfile').click(),
+  gUnit: d => { ui.garmin.unit = d.v; render(); },
+  async saveGarmin() {
+    const g = ui.garmin, laps = k => g.laps.filter((l, i) => g.use[i] === k), gymLaps = laps('gym'), bikeLaps = laps('bike');
+    if (!gymLaps.length && !bikeLaps.length) return toast('Wähle mindestens eine Runde aus.', true);
+    const s = gymLaps.length && sessions.find(x => x.id === g.gym);
+    if (gymLaps.length && !s) return toast('An diesem Tag ist kein Training erfasst.', true);
+    const before = meta.airbike;
+    if (bikeLaps.length) {
+      const garmin = L.mergeLaps(bikeLaps), dist = parse(g.dist);
+      const b = g.bike ? { ...before.find(x => x.id === g.bike), garmin } : { id: L.uid(), date: g.date, seconds: garmin.seconds, dist, unit: g.unit, garmin };
+      if (!b.dist) return toast('Bitte die Distanz vom Airbike eintragen.', true);
+      if (L.bikeSpeed(b) > 150) return toast(`Das wären ${Math.round(L.bikeSpeed(b))} km/h. Bitte die Distanz prüfen.`, true);
+      meta.airbike = before.filter(x => x.id !== b.id).concat(b).sort((x, y) => x.date.localeCompare(y.date));
+    }
+    const next = s && L.addPulse(s, L.mergeLaps(gymLaps), g.hr);
+    // Beides zusammen speichern, damit nie nur die Hälfte ankommt
+    if (!await safe(db.saveBoth(meta, next))) { meta.airbike = before; return; }
+    if (next) sessions = sessions.filter(x => x.id !== next.id).concat(next);
+    go('history', { garmin: null }); toast('Garmin-Daten übernommen.');
   },
   edit: d => openEditor(sessions.find(s => s.id === d.id), false),
   async saveEdit() {
@@ -877,6 +980,7 @@ const live = {
   bMin: v => { ui.draft.min = v; $('#bike-result').innerHTML = bikeResult(); },
   bSec: v => { ui.draft.sec = v; $('#bike-result').innerHTML = bikeResult(); },
   bDist: v => { ui.draft.dist = v; $('#bike-result').innerHTML = bikeResult(); },
+  gDist: v => { ui.garmin.dist = v; },
   eNote: (v, d) => { ui.draft.entries[d.e].note = v; },
   xName: v => { ui.draft.name = v; },
   xWeight: v => { ui.draft.weight = parse(v); },
@@ -894,6 +998,10 @@ const commit = {
     if (rule().from === t) rule().days = days; else meta.schedule.push({ from: t, days });
     await saveMeta(); render();
   },
+  gLap: (v, d) => { ui.garmin.use[d.i] = v; render(); },
+  gGym: v => { ui.garmin.gym = v; },
+  gBike: v => { ui.garmin.bike = v; render(); },
+  garminOn: async (v, d, el) => { meta.settings.garmin = el.checked; await saveMeta(); render(); },
   timerOn: (v, d, el) => { meta.settings.timer = el.checked; saveMeta(); },
   wKh(v, d, el) {
     const list = v.trim().split(/[\s;]+/).map(t => parse(t.replace(/,$/, '')));
@@ -915,11 +1023,11 @@ const commit = {
 };
 
 // ---------- Rahmen ----------
-const VIEWS = { home: homeView, workout: workoutView, summary: summaryView, history: historyView, edit: editView, bike: bikeView, report: reportView, plan: planView, exercise: exerciseView, more: moreView };
+const VIEWS = { home: homeView, workout: workoutView, summary: summaryView, history: historyView, edit: editView, bike: bikeView, garmin: garminView, report: reportView, plan: planView, exercise: exerciseView, more: moreView };
 const TABS = [['home', 'Heute'], ['history', 'Verlauf'], ['report', 'Report'], ['plan', 'Plan'], ['more', 'Mehr']];
 function render() {
   $('#app').classList.remove('enter'); // nur beim Seitenwechsel einblenden
-  document.body.classList.toggle('full', ['workout', 'summary', 'edit', 'exercise', 'bike'].includes(ui.view));
+  document.body.classList.toggle('full', ['workout', 'summary', 'edit', 'exercise', 'bike', 'garmin'].includes(ui.view));
   document.body.dataset.view = ui.view;
   $('#app').innerHTML = VIEWS[ui.view]();
   $('#tabs').innerHTML = TABS.map(([v, label]) => `<button data-act="tab" data-v="${v}" ${v === ui.view ? 'aria-current="page"' : ''}>${ic(v)}${label}</button>`).join('');
@@ -934,6 +1042,7 @@ document.addEventListener('input', ev => { const el = ev.target; live[el.dataset
 document.addEventListener('change', ev => {
   const el = ev.target;
   if (el.id === 'file') { if (el.files[0]) importData(el.files[0]); el.value = ''; return; }
+  if (el.id === 'gfile') { const f = el.files[0]; if (f) loadGarmin(async () => new Uint8Array(await f.arrayBuffer())); el.value = ''; return; }
   commit[el.dataset.in]?.(el.value, el.dataset, el);
 });
 document.addEventListener('focusin', ev => { if (ev.target.matches?.('#reps, #kg, .cell')) ev.target.select(); });
