@@ -1,0 +1,59 @@
+# Holt alle 10 Minuten neue Garmin-Trainings und veröffentlicht die App.
+name: Garmin und Webseite
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '3-59/10 3-22 * * *' # UTC, in der Schweiz etwa 5 bis 23 Uhr
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: webseite
+  cancel-in-progress: false
+
+jobs:
+  garmin:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      neu: ${{ steps.abruf.outputs.neu }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - id: abruf
+        run: node garmin/abruf.mjs
+        env:
+          GARMIN_API_KEY: ${{ secrets.GARMIN_API_KEY }}
+          APP_DATA_KEY: ${{ secrets.APP_DATA_KEY }}
+      - name: Webseite zusammenstellen
+        if: steps.abruf.outputs.neu == 'ja'
+        run: |
+          mkdir -p _site/daten
+          cp index.html manifest.json style.css app.js logic.js garmin.js db.js sw.js _site/
+          cp -r icons _site/
+          if [ -f _daten/garmin.bin ]; then cp _daten/garmin.bin _site/daten/; fi
+      - if: steps.abruf.outputs.neu == 'ja'
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: _site
+
+  webseite:
+    needs: garmin
+    if: needs.garmin.outputs.neu == 'ja'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v5
